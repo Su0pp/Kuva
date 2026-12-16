@@ -23,6 +23,16 @@ Item {
     property bool animateZoom: false
     property bool animateAnchor: false
     property bool hideCursor: false
+    // Settings: how a newly shown image starts ("fit", "fill" or "actual"), whether Fit
+    // may enlarge photos smaller than the window, and whether the wheel zooms or steps.
+    property string defaultMode: "fit"
+    property bool enlargeSmall: false
+    property bool wheelZooms: true
+    // Wheel steps when wheelZooms is off: -1 previous, 1 next.
+    signal wheelStep(int direction)
+    // Slideshow: the image slowly drifts closer while it's shown.
+    property bool drift: false
+    property int driftDuration: 6000
     // Pointer pressed or scrolled on the image (the window uses it to show the chrome).
     signal activity()
     // What shows through transparent pixels: "checker", "dark" or "light".
@@ -58,12 +68,16 @@ Item {
     // Rotated size before the crop.
     readonly property real fullW: current.fullW
     readonly property real fullH: current.fullH
-    readonly property bool hasImage: current.ready && imgW > 0
-    readonly property bool failed: current.failed
+    readonly property bool hasImage: current.displayable && imgW > 0
+    readonly property bool failed: current.failed && !current.quickReady
+    // Showing a RAW's embedded preview because the RAW itself can't be decoded here.
+    readonly property bool previewOnly: current.usePreview && (current.failed || !current.stillUseful)
+    // Fetching full-resolution detail of a huge image.
+    readonly property bool loadingDetail: current.detailLoading
     readonly property bool loading: pendingLayer !== null
 
     // Fit never enlarges photos, but vector images are scaled up to fill the view.
-    readonly property real fitZoom: imgW > 0 ? Math.min(current.vector ? 1e6 : 1, (width - 2 * inset) / imgW, (height - 2 * inset) / imgH) : 1
+    readonly property real fitZoom: imgW > 0 ? Math.min(current.vector || enlargeSmall ? 1e6 : 1, (width - 2 * inset) / imgW, (height - 2 * inset) / imgH) : 1
     readonly property real fillZoom: imgW > 0 ? Math.max(width / imgW, height / imgH) : 1
     readonly property real minZoom: Math.min(fitZoom, 0.1)
     readonly property real maxZoom: current.vector ? 400 : 40
@@ -119,23 +133,62 @@ Item {
         zoom = z
     }
 
-    // Snap to the current mode with no animation (new image, resized window).
-    function resetToMode() {
+    // Snap to the current mode with no animation (resized window), or to the default
+    // mode for a newly shown image (`fresh`).
+    function resetToMode(fresh) {
         animateZoom = false
         animateAnchor = false
         ax = imgW / 2
         ay = imgH / 2
         px = width / 2
         py = height / 2
-        const z = mode === "free" ? fitZoom : modeZoom()
-        if (mode === "free")
-            mode = "fit"
+        if (fresh)
+            mode = defaultMode === "actual" ? "free" : defaultMode
+        let z
+        if (fresh && defaultMode === "actual")
+            z = clamp(1, minZoom, maxZoom)
+        else {
+            if (mode === "free")
+                mode = "fit"
+            z = modeZoom()
+        }
         targetZoom = z
         zoom = z
     }
 
-    onWidthChanged: if (mode !== "free" && hasImage) resetToMode()
-    onHeightChanged: if (mode !== "free" && hasImage) resetToMode()
+    // Compare mode: show the same part of this image as `o` shows of its image, at the
+    // same zoom relative to Fit (so images of different sizes line up).
+    function syncFrom(o) {
+        if (!hasImage || !o.hasImage || o.contentW <= 0)
+            return
+        animateZoom = false
+        animateAnchor = false
+        let z
+        if (o.mode === "fit" || o.mode === "fill") {
+            mode = o.mode
+            z = modeZoom()
+        } else {
+            mode = "free"
+            z = clamp(o.zoom / o.fitZoom * fitZoom, minZoom, maxZoom)
+        }
+        const fx = (o.width / 2 - o.contentX) / o.contentW
+        const fy = (o.height / 2 - o.contentY) / o.contentH
+        ax = fx * imgW
+        ay = fy * imgH
+        px = width / 2
+        py = height / 2
+        targetZoom = z
+        zoom = z
+    }
+
+    // A small push towards `direction` and back: there is nothing further that way.
+    function nudge(direction) {
+        if (current) current.nudge(direction)
+    }
+
+    onWidthChanged: if (mode !== "free" && hasImage) resetToMode(false)
+    onHeightChanged: if (mode !== "free" && hasImage) resetToMode(false)
+    onEnlargeSmallChanged: if (mode === "fit" && hasImage) setMode("fit", true)
 
     // ---- Loading and switching images ----
 
@@ -160,12 +213,13 @@ Item {
 
     function tryShow() {
         const next = pendingLayer
-        if (!next || !(next.ready || next.failed))
+        // A quick preview counts: the full image fades in over it when it's ready.
+        if (!next || !(next.ready || next.failed || next.quickReady))
             return
         pendingLayer = null
         const old = current
         current = next
-        resetToMode()
+        resetToMode(true)
         next.enter()
         if (old !== next)
             old.leave(next.direction)
@@ -188,6 +242,23 @@ Item {
         onStatusChanged: check()
     }
 
+    // A full-detail part of a huge image inside a Layer (inline components can't nest).
+    component DetailImage: Image {
+        property int slot
+        property Item owner
+        property real k: 1
+        property real rx; property real ry; property real rw; property real rh
+        x: rx * k; y: ry * k
+        width: rw * k; height: rh * k
+        asynchronous: true
+        cache: false
+        smooth: true
+        visible: owner.want !== "" && owner.front === slot && status === Image.Ready
+        function matches(key) { return status === Image.Ready && source.toString().indexOf("/" + key + "/") >= 0 }
+        function check() { if (matches(owner.want)) owner.front = slot }
+        onStatusChanged: check()
+    }
+
     component Layer: Item {
         id: layer
         property url source
@@ -200,8 +271,38 @@ Item {
         readonly property bool vector: info.vector === true
         readonly property bool alpha: info.alpha === true
         // Size from the file header (EXIF rotation applied); the decoded size may be smaller.
-        readonly property real naturalW: info.width > 0 ? info.width : animated ? anim.implicitWidth : still.implicitWidth
-        readonly property real naturalH: info.height > 0 ? info.height : animated ? anim.implicitHeight : still.implicitHeight
+        // RAW without a RAW plugin: Qt's TIFF reader may still "read" the file, giving only the
+        // tiny thumbnail in its first IFD. The decoded image counts only if it is at least as
+        // big as the camera's embedded preview.
+        readonly property bool stillReady: still.status === Image.Ready
+        readonly property bool stillUseful: !info.raw || !quickReady
+                                            || Math.max(still.implicitWidth, still.implicitHeight) >= 0.9 * Math.max(quick.implicitWidth, quick.implicitHeight)
+        readonly property bool usePreview: info.raw === true && quickReady && (!stillReady || !stillUseful)
+        readonly property real naturalW: animated ? (info.width > 0 ? info.width : anim.implicitWidth)
+                                         : info.raw ? (stillReady && stillUseful ? still.implicitWidth : quickReady ? quick.implicitWidth : info.width || 0)
+                                         : info.width > 0 ? info.width : stillReady ? still.implicitWidth : quick.implicitWidth
+        readonly property real naturalH: animated ? (info.height > 0 ? info.height : anim.implicitHeight)
+                                         : info.raw ? (stillReady && stillUseful ? still.implicitHeight : quickReady ? quick.implicitHeight : info.height || 0)
+                                         : info.height > 0 ? info.height : stillReady ? still.implicitHeight : quick.implicitHeight
+        // Local path of the file (the url may carry a "?r=N" cache buster).
+        readonly property string path: {
+            const u = source.toString()
+            return u.startsWith("file://") ? decodeURIComponent(u.substring(7).split("?")[0]) : ""
+        }
+        // Something quick to show while the real image decodes: a RAW's embedded preview,
+        // or a cached thumbnail for big JPEGs.
+        readonly property string quickSource: {
+            if (path === "" || animated || vector) return ""
+            if (info.raw) return "image://preview/" + encodeURIComponent(path)
+            if ((info.bytes || 0) > 3 * 1024 * 1024 && (info.format === "JPG" || info.format === "JPEG"))
+                return "image://thumb/" + encodeURIComponent(path)
+            return ""
+        }
+        readonly property bool quickReady: quick.status === Image.Ready && quick.source.toString() !== ""
+        readonly property bool displayable: ready || quickReady
+        readonly property bool detailLoading: detail.loading
+        onQuickReadyChanged: if (view.pendingLayer === layer) view.tryShow()
+        onNaturalWChanged: if (isFront && view.mode !== "free") view.resetToMode(false)
         readonly property bool oversized: !vector && Math.max(info.width || 0, info.height || 0) > view.maxTexture
 
         property var edit: view.noEdit
@@ -223,7 +324,37 @@ Item {
 
         visible: opacity > 0
         opacity: 0
-        transform: Translate { x: layer.shift }
+        property real driftScale: 1
+        transform: [
+            Translate { x: layer.shift },
+            Scale { origin.x: layer.width / 2; origin.y: layer.height / 2; xScale: layer.driftScale; yScale: layer.driftScale }
+        ]
+        NumberAnimation {
+            id: driftAnim
+            target: layer; property: "driftScale"
+            to: 1.05; duration: view.driftDuration
+            easing.type: Easing.InOutSine
+        }
+        NumberAnimation { id: driftBack; target: layer; property: "driftScale"; to: 1; duration: Theme.slow; easing.type: Easing.OutCubic }
+        function nudge(direction) {
+            if (enterAnim.running) return
+            nudgeAnim.amount = -direction * 28
+            nudgeAnim.restart()
+        }
+        SequentialAnimation {
+            id: nudgeAnim
+            property real amount: 0
+            NumberAnimation { target: layer; property: "shift"; to: nudgeAnim.amount; duration: 120; easing.type: Easing.OutCubic }
+            NumberAnimation { target: layer; property: "shift"; to: 0; duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast }
+        }
+        Connections {
+            target: view
+            function onDriftChanged() {
+                if (!layer.isFront) return
+                if (view.drift) { driftBack.stop(); driftAnim.from = layer.driftScale; driftAnim.restart() }
+                else { driftAnim.stop(); driftBack.restart() }
+            }
+        }
 
         // React to ready/failed (not status) so they are up to date when tryShow reads them.
         onReadyChanged: if (view.pendingLayer === layer) view.tryShow()
@@ -237,6 +368,10 @@ Item {
             edit = view.noEdit
             direction = dir
             sharp.reset()
+            detail.reset()
+            // Drop the old picture before settings that depend on the new one (mipmap)
+            // change, or Qt warns about changing a texture it no longer has data for.
+            source = ""
             info = imageInfo
             animated = isAnimated
             source = url
@@ -245,6 +380,7 @@ Item {
             leaveAnim.stop(); enterAnim.stop()
             opacity = 0
             sharp.reset()
+            detail.reset()
             source = ""
         }
         function enter() {
@@ -256,11 +392,15 @@ Item {
             enterAnim.from = direction * 56
             enterAnim.restart()
             animateEdits = true
+            driftBack.stop()
+            driftScale = 1
+            if (view.drift) { driftAnim.from = 1; driftAnim.restart() }
         }
         function leave(dir) {
             // Freeze where it is while it fades away.
             x = x; y = y; width = width; height = height
             animateEdits = false
+            driftAnim.stop()
             leaveAnim.to = -dir * 56
             leaveAnim.restart()
         }
@@ -277,7 +417,7 @@ Item {
             property real to: 0
             NumberAnimation { target: layer; property: "opacity"; to: 0; duration: Theme.fast + 50; easing.type: Easing.OutCubic }
             NumberAnimation { target: layer; property: "shift"; from: 0; to: leaveAnim.to; duration: Theme.medium; easing.type: Easing.OutCubic }
-            onFinished: if (!layer.isFront && view.pendingLayer !== layer) { sharp.reset(); layer.source = "" }
+            onFinished: if (!layer.isFront && view.pendingLayer !== layer) { sharp.reset(); detail.reset(); layer.source = "" }
         }
 
         // The rotated image, shifted for the crop. Order matches the saver: the image is
@@ -328,6 +468,16 @@ Item {
                 }
 
                 Image {
+                    id: quick
+                    anchors.fill: parent
+                    source: layer.quickSource
+                    sourceSize: layer.info.raw ? undefined : Qt.size(1024, 1024)
+                    asynchronous: true
+                    cache: false
+                    smooth: true
+                    visible: still.status !== Image.Ready || still.opacity < 1 || !layer.stillUseful
+                }
+                Image {
                     id: still
                     anchors.fill: parent
                     source: layer.animated ? "" : layer.source
@@ -335,9 +485,13 @@ Item {
                     autoTransform: true
                     cache: true
                     smooth: view.zoom < 3
-                    mipmap: true // constant: changing it makes Qt reload the image
-                    // Hidden under a sharp vector render, or its blocky edges show through.
-                    opacity: sharp.shown ? 0 : 1
+                    // Fixed per image (info is set before the source): changing it reloads.
+                    // Off for huge images: the scaled-down base never needs it.
+                    mipmap: !layer.oversized
+                    // Fades in over the quick preview; hidden under a sharp vector render,
+                    // or its blocky edges show through.
+                    opacity: sharp.shown || status !== Image.Ready || !layer.stillUseful ? 0 : 1
+                    Behavior on opacity { enabled: layer.quickReady; NumberAnimation { duration: Theme.medium } }
                 }
                 // Huge images are decoded at most maxTexture pixels on a side, or the GPU can't hold them.
                 Binding {
@@ -349,6 +503,64 @@ Item {
                         return Qt.size(Math.floor(layer.info.width * f), Math.floor(layer.info.height * f))
                     }
                     restoreMode: Binding.RestoreBindingOrValue
+                }
+
+                // Huge images: the part on screen at full detail, laid over the scaled-down base.
+                // Two images take turns, like the sharp vector renders.
+                Item {
+                    id: detail
+                    anchors.fill: parent
+                    property int front: 0
+                    property string want: ""
+                    readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+                    readonly property bool loading: want !== "" && !(front === 0 ? detailA : detailB).matches(want)
+
+                    function reset() {
+                        detailSettle.stop()
+                        want = ""
+                        detailA.source = ""; detailB.source = ""
+                    }
+                    function request() {
+                        if (!layer.oversized || !layer.isFront || !layer.ready) { want = ""; return }
+                        // Screen pixels per image pixel against what the base holds.
+                        const base = still.sourceSize.width / layer.naturalW
+                        if (layer.k * dpr <= base * 1.05) { want = ""; return }
+                        // The visible part, in image pixels, with a margin for panning.
+                        const r = flipBox.mapFromItem(view, 0, 0, view.width, view.height)
+                        const m = 0.15
+                        let x = (r.x - r.width * m) / layer.k, y = (r.y - r.height * m) / layer.k
+                        let w = r.width * (1 + 2 * m) / layer.k, h = r.height * (1 + 2 * m) / layer.k
+                        x = Math.max(0, Math.floor(x)); y = Math.max(0, Math.floor(y))
+                        w = Math.min(layer.naturalW - x, Math.ceil(w)); h = Math.min(layer.naturalH - y, Math.ceil(h))
+                        if (w < 2 || h < 2) { want = ""; return }
+                        // Output at screen resolution (never more than the pixels there are).
+                        const f = Math.min(1, layer.k * dpr, 6144 / Math.max(w, h) )
+                        const ow = Math.max(1, Math.round(w * f)), oh = Math.max(1, Math.round(h * f))
+                        const key = [x, y, w, h, ow, oh].join(",")
+                        if (key === want) return
+                        want = key
+                        const back = front === 0 ? detailB : detailA
+                        back.rx = x; back.ry = y; back.rw = w; back.rh = h
+                        back.source = "image://region/" + key + "/" + encodeURIComponent(layer.path)
+                        back.check()
+                    }
+                    Timer { id: detailSettle; interval: 160; onTriggered: detail.request() }
+                    Connections {
+                        target: view
+                        enabled: layer.oversized && layer.isFront
+                        function onZoomChanged() { detailSettle.restart() }
+                        function onContentXChanged() { detailSettle.restart() }
+                        function onContentYChanged() { detailSettle.restart() }
+                        function onWidthChanged() { detailSettle.restart() }
+                        function onHeightChanged() { detailSettle.restart() }
+                    }
+                    Connections {
+                        target: layer
+                        function onReadyChanged() { if (layer.ready && layer.oversized) detailSettle.restart() }
+                        function onIsFrontChanged() { if (layer.oversized) { if (layer.isFront) detailSettle.restart(); else detail.reset() } }
+                    }
+                    DetailImage { id: detailA; slot: 0; owner: detail; k: layer.k }
+                    DetailImage { id: detailB; slot: 1; owner: detail; k: layer.k }
                 }
 
                 // Vector images: a second copy rendered at the size on screen, so zooming stays sharp.
@@ -482,11 +694,27 @@ Item {
                 else
                     view.zoomAt(Qt.point(m.x, m.y), view.fitZoom < 1 ? 1 : 2, true)
             }
+            property real stepAcc: 0
+            property real lastStep: 0
             onWheel: (w) => {
                 view.activity()
                 const d = w.angleDelta.y !== 0 ? w.angleDelta.y : w.angleDelta.x
                 if (d === 0)
                     return
+                if (!view.wheelZooms && !(w.modifiers & Qt.ControlModifier)) {
+                    // Step through images: one notch = one image; touchpads add up to a notch,
+                    // with a short pause so a single swipe doesn't skip several.
+                    stepAcc += d
+                    const now = Date.now()
+                    if (Math.abs(stepAcc) >= 120 && now - lastStep > 220) {
+                        view.wheelStep(stepAcc > 0 ? -1 : 1)
+                        lastStep = now
+                        stepAcc = 0
+                    } else if (Math.abs(stepAcc) >= 120) {
+                        stepAcc = 0
+                    }
+                    return
+                }
                 // One notch (120) zooms by 25%; touchpads send smaller steps.
                 const f = Math.pow(1.25, d / 120)
                 view.zoomAt(Qt.point(w.x, w.y), view.targetZoom * f, Math.abs(d) >= 120)
@@ -542,6 +770,44 @@ Item {
             target: view
             function onLoadingChanged() { if (!view.loading) spinner.want = false }
         }
+    }
+
+    // RAW shown from its embedded preview, and huge-image detail loading.
+    Rectangle {
+        anchors.horizontalCenter: parent.horizontalCenter
+        anchors.top: parent.top
+        anchors.topMargin: 64
+        visible: view.previewOnly && !view.loading
+        width: previewText.implicitWidth + 28
+        height: 30
+        radius: 15
+        color: Theme.chrome
+        border.color: Theme.outlineDim
+        Text {
+            id: previewText
+            anchors.centerIn: parent
+            text: qsTr("Camera preview · install kimageformats and libraw for the full RAW")
+            color: Theme.textDim
+            font.family: Theme.font
+            font.pixelSize: Theme.textSmall
+        }
+    }
+    ExpressiveShape {
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: 18
+        width: 26; height: 26
+        color: Theme.primary
+        lobesA: 8; depthA: 0.09; lobesB: 4; depthB: 0.16
+        opacity: view.loadingDetail ? 0.9 : 0
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+        SequentialAnimation on morph {
+            running: view.loadingDetail; loops: Animation.Infinite
+            NumberAnimation { to: 1; duration: 600; easing.type: Easing.InOutCubic }
+            NumberAnimation { to: 0; duration: 600; easing.type: Easing.InOutCubic }
+        }
+        NumberAnimation on spin { running: view.loadingDetail; loops: Animation.Infinite; from: 0; to: 360; duration: 1500 }
     }
 
     Column {

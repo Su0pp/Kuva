@@ -37,6 +37,10 @@ class ImageList : public QObject
     Q_PROPERTY(QVariantMap details READ details NOTIFY currentChanged)
     // Bumped when a file is rewritten in place, so cached images and thumbnails reload.
     Q_PROPERTY(int revision READ revision NOTIFY listChanged)
+    // Settings: go round from the last image to the first (and back), and list images
+    // whose names start with a dot.
+    Q_PROPERTY(bool wrap MEMBER m_wrap NOTIFY optionsChanged)
+    Q_PROPERTY(bool showHidden READ showHidden WRITE setShowHidden NOTIFY optionsChanged)
 
 public:
     explicit ImageList(QObject *parent = nullptr);
@@ -55,20 +59,28 @@ public:
     QStringList paths() const { return m_paths; }
     QVariantMap details() const { return m_details; }
     int revision() const { return m_revision; }
+    bool showHidden() const { return m_showHidden; }
+    void setShowHidden(bool on);
     // The current file changed on disk (e.g. after saving edits over it): reload it.
     Q_INVOKABLE void reloadCurrent();
+    // Re-read the folder now (after deleting or restoring a file), keeping the current one.
+    Q_INVOKABLE void refresh() { if (!m_folder.isEmpty()) rescan(currentPath()); }
     int sortKey() const { return m_sortKey; }
     void setSortKey(int key);
     bool sortAscending() const { return m_sortAscending; }
     void setSortAscending(bool asc);
     Q_INVOKABLE QString nameAt(int index) const;
+    // url, path, name, animated, index and info (as currentInfo) of any image in the list.
+    Q_INVOKABLE QVariantMap entryAt(int index) const;
+    static QVariantMap headerInfo(const QString &path, bool *animated = nullptr);
     // Why an image failed to load, in plain words.
     Q_INVOKABLE QString errorFor(const QUrl &url) const;
 
     // A file opens its folder at that file; a folder opens at its first image.
     Q_INVOKABLE bool open(const QString &pathOrUrl);
-    Q_INVOKABLE void next();
-    Q_INVOKABLE void previous();
+    // Return false at the end of the folder when wrap is off.
+    Q_INVOKABLE bool next();
+    Q_INVOKABLE bool previous();
     Q_INVOKABLE void first();
     Q_INVOKABLE void last();
     // Url of the image `offset` steps away, wrapping; empty if there is none.
@@ -79,6 +91,7 @@ signals:
     void listChanged();
     void currentChanged();
     void sortChanged();
+    void optionsChanged();
 
 private:
     struct Entry {
@@ -104,6 +117,8 @@ private:
     QVariantMap m_info;
     QVariantMap m_details;
     int m_revision = 0;
+    bool m_wrap = true;
+    bool m_showHidden = false;
     QHash<QString, int> m_fileRevision;
     QFileSystemWatcher m_watcher;
     QTimer m_rescanTimer;

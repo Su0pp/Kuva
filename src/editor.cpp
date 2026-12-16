@@ -99,6 +99,7 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
 
     QPointer<Editor> self(this);
     const QString target = replace ? path : copyPath(path);
+    const int quality = m_quality;
     QThreadPool::globalInstance()->start([=] {
         QString error;
         QSize outSize;
@@ -118,8 +119,17 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
             if (img.isNull()) { error = reader.errorString(); break; }
 
             // Same order as the viewer: mirror in the image's own axes, then rotate.
-            if (flipH || flipV)
+            if (flipH || flipV) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+                // mirrored() is deprecated from Qt 6.9 on.
+                Qt::Orientations dirs;
+                if (flipH) dirs |= Qt::Horizontal;
+                if (flipV) dirs |= Qt::Vertical;
+                img = img.flipped(dirs);
+#else
                 img = img.mirrored(flipH, flipV);
+#endif
+            }
             const int rot = ((rotation % 360) + 360) % 360;
             if (rot)
                 img = img.transformed(QTransform().rotate(rot));
@@ -136,7 +146,7 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
             encoded.open(QIODevice::WriteOnly);
             QImageWriter writer(&encoded, fmt);
             if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
-                writer.setQuality(95);
+                writer.setQuality(quality);
             if (fmt == "png")
                 writer.setCompression(6);
             if (!writer.write(img)) { error = writer.errorString(); break; }

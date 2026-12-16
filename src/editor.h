@@ -13,6 +13,8 @@ class Editor : public QObject
     QML_ELEMENT
     QML_SINGLETON
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    // Quality for JPEG / WebP / AVIF / JXL / HEIF when saving (setting).
+    Q_PROPERTY(int quality MEMBER m_quality NOTIFY qualityChanged)
 
 public:
     explicit Editor(QObject *parent = nullptr) : QObject(parent) {}
@@ -31,8 +33,10 @@ public:
 
 signals:
     void busyChanged();
+    void qualityChanged();
     void saved(bool ok, const QString &path, const QString &message);
 
 private:
     bool m_busy = false;
+    int m_quality = 95;
 };

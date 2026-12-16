@@ -13,7 +13,8 @@ namespace Exif {
 // Keys: make, model, lens, software, artist, copyright, taken (ISO date-time string),
 // takenOffset, exposure ("1/120 s"), aperture ("f/1.8"), iso, focal ("26 mm"),
 // focal35 ("26 mm"), bias ("+0.7 EV"), flash ("Fired" / "Didn't fire"), whiteBalance,
-// colorSpace, latitude, longitude (decimal degrees, doubles), altitude ("123 m").
+// colorSpace, latitude, longitude (decimal degrees, doubles), altitude ("123 m"),
+// orientation (1–8).
 QVariantMap read(const QString &path);
 
 // The raw TIFF block of a JPEG's EXIF segment (everything after "Exif\0\0"), or empty.

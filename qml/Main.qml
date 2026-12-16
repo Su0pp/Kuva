@@ -19,8 +19,16 @@ Window {
     // ---- Navigation ----
 
     property int navDirection: 0
-    function goNext() { navDirection = 1; ImageList.next() }
-    function goPrevious() { navDirection = -1; ImageList.previous() }
+    function goNext() {
+        navDirection = 1
+        if (!ImageList.next()) { navDirection = 0; viewer.nudge(1); return }
+        restartSlide()
+    }
+    function goPrevious() {
+        navDirection = -1
+        if (!ImageList.previous()) { navDirection = 0; viewer.nudge(-1); return }
+        restartSlide()
+    }
     function goFirst() { navDirection = -1; ImageList.first() }
     function goLast() { navDirection = 1; ImageList.last() }
     function openPath(p) {
@@ -48,6 +56,233 @@ Window {
         if (fullscreen) win.showNormal(); else win.showFullScreen()
     }
 
+    // ---- Ambient background ----
+    property bool ambientOn: String(Settings.value("view/ambient", true)) === "true"
+    onAmbientOnChanged: Settings.setValue("view/ambient", ambientOn)
+    property string ambientLevel: String(Settings.value("view/ambientLevel", "medium"))
+    onAmbientLevelChanged: Settings.setValue("view/ambientLevel", ambientLevel)
+    readonly property real ambientStrength: ambientLevel === "subtle" ? 0.35 : ambientLevel === "strong" ? 0.75 : 0.55
+
+    // ---- Settings (see SettingsPage) ----
+    function boolSetting(key, fallback) { return String(Settings.value(key, fallback)) === "true" }
+    // "wallpaper": colours follow shell-new's wallpaper on this monitor; "tokyonight": fixed.
+    property string colorMode: String(Settings.value("theme/colors", "wallpaper"))
+    onColorModeChanged: Settings.setValue("theme/colors", colorMode)
+    property string defaultZoom: String(Settings.value("view/defaultZoom", "fit"))
+    onDefaultZoomChanged: Settings.setValue("view/defaultZoom", defaultZoom)
+    property bool enlargeSmall: boolSetting("view/enlargeSmall", false)
+    onEnlargeSmallChanged: Settings.setValue("view/enlargeSmall", enlargeSmall)
+    property bool wheelZooms: boolSetting("view/wheelZooms", true)
+    onWheelZoomsChanged: Settings.setValue("view/wheelZooms", wheelZooms)
+    property bool loopFolder: boolSetting("browse/loop", true)
+    onLoopFolderChanged: Settings.setValue("browse/loop", loopFolder)
+    property bool showHidden: boolSetting("browse/showHidden", false)
+    onShowHiddenChanged: Settings.setValue("browse/showHidden", showHidden)
+    property bool slideFullscreen: boolSetting("slideshow/fullscreen", true)
+    onSlideFullscreenChanged: Settings.setValue("slideshow/fullscreen", slideFullscreen)
+    property int saveQuality: Number(Settings.value("edit/quality", 95))
+    onSaveQualityChanged: Settings.setValue("edit/quality", saveQuality)
+    property bool askReplace: boolSetting("edit/askReplace", true)
+    onAskReplaceChanged: Settings.setValue("edit/askReplace", askReplace)
+    readonly property bool settingsOpen: settingsPage.open
+    function openSettings() { menu.close(); settingsPage.show() }
+
+    Binding { target: ColorScheme; property: "mode"; value: win.colorMode }
+    Binding { target: ColorScheme; property: "screenName"; value: win.screen ? win.screen.name : "" }
+    Binding { target: Theme; property: "pal"; value: ColorScheme.colors }
+    Binding { target: ImageList; property: "wrap"; value: win.loopFolder }
+    Binding { target: ImageList; property: "showHidden"; value: win.showHidden }
+    Binding { target: Editor; property: "quality"; value: win.saveQuality }
+
+    // ---- Actions on the current file ----
+    function act(id, arg) {
+        const path = ImageList.currentPath
+        if (path === "")
+            return
+        const name = ImageList.currentName
+        switch (id) {
+        case "slideshow": startSlideshow(); break
+        case "wallpaper": setWallpaper(""); break
+        case "wallpaperOn": setWallpaper(arg); break
+        case "copyImage":
+            toast.show(Actions.copyImage(path) ? qsTr("Image copied") : qsTr("Couldn't copy the image"))
+            break
+        case "copyPath":
+            Editor.copyText(path)
+            toast.show(qsTr("Path copied"))
+            break
+        case "showFolder": Qt.openUrlExternally("file://" + ImageList.folder); break
+        case "ambient": ambientOn = !ambientOn; break
+        case "settings": openSettings(); break
+        case "compare": startCompare(); break
+        case "trash": trashCurrent(); break
+        }
+    }
+    function setWallpaper(monitor) {
+        const err = Actions.setWallpaper(ImageList.currentPath, monitor)
+        if (err !== "")
+            toast.show(qsTr("Couldn't set the wallpaper: %1").arg(err))
+        else
+            toast.show(monitor === "" ? qsTr("Wallpaper set") : qsTr("Wallpaper set on %1").arg(monitor))
+    }
+    function trashCurrent() {
+        if (editing || ImageList.currentPath === "")
+            return
+        const path = ImageList.currentPath
+        const name = ImageList.currentName
+        const where = Actions.trash(path)
+        if (where === "") {
+            toast.show(qsTr("Couldn't move %1 to the Trash").arg(name))
+            return
+        }
+        navDirection = 1
+        ImageList.refresh()
+        toast.show(qsTr("Moved %1 to the Trash").arg(name), qsTr("Undo"), function () {
+            if (Actions.untrash(where, path)) {
+                win.navDirection = -1
+                ImageList.open(path)
+            } else {
+                toast.show(qsTr("Couldn't restore %1").arg(name))
+            }
+        })
+    }
+
+    // ---- Compare ----
+    // The current image on the left (or under the slider), another one of the folder on
+    // the right. Zoom and position follow each other ("sync"; always on for the slider).
+    property bool comparing: false
+    property string compareLayout: String(Settings.value("compare/layout", "side"))
+    onCompareLayoutChanged: Settings.setValue("compare/layout", compareLayout)
+    property bool compareSync: true
+    property string comparePath: ""
+    property real sliderPos: 0.5
+    property Item driver: viewer
+    readonly property int compareIndex: comparePath === "" ? -1 : ImageList.paths.indexOf(comparePath)
+    readonly property bool syncing: comparing && (compareSync || compareLayout === "slider")
+    readonly property bool sideBySide: comparing && compareLayout === "side"
+
+    function startCompare() {
+        if (ImageList.count < 2) { toast.show(qsTr("Compare needs a second image in the folder")); return }
+        if (editing) endEdit(true)
+        if (slideshow) stopSlideshow()
+        if (gridOpen) closeGrid()
+        menu.close()
+        const i = (ImageList.currentIndex + 1) % ImageList.count
+        comparePath = ImageList.paths[i]
+        comparing = true
+        sliderPos = 0.5
+        driver = viewer
+        showCompare(0)
+    }
+    function stopCompare() {
+        comparing = false
+        comparePath = ""
+        viewer2.show("", false, 0, {})
+        Qt.callLater(function () { viewer.setMode("fit", true) })
+    }
+    function showCompare(direction) {
+        const e = ImageList.entryAt(compareIndex)
+        if (e.url === undefined) return
+        viewer2.show(e.url, e.animated, direction, e.info)
+    }
+    // Steps the right-hand image, skipping the one on the left.
+    function stepCompare(d) {
+        const n = ImageList.count
+        if (n < 2) return
+        let i = compareIndex < 0 ? ImageList.currentIndex : compareIndex
+        do { i = (i + d + n) % n } while (i === ImageList.currentIndex)
+        comparePath = ImageList.paths[i]
+        showCompare(d)
+    }
+    // Steps the left-hand image, skipping the one on the right.
+    function stepLeft(d) {
+        const n = ImageList.count
+        if (n < 2) return
+        let i = ImageList.currentIndex
+        do { i = (i + d + n) % n } while (i === compareIndex)
+        navDirection = d
+        ImageList.currentIndex = i
+    }
+    function swapCompare() {
+        const left = ImageList.currentPath
+        const right = comparePath
+        const ri = compareIndex
+        comparePath = left
+        navDirection = 0
+        ImageList.currentIndex = ri
+        showCompare(0)
+    }
+    function syncAfterLoad(target, source) {
+        if (syncing) Qt.callLater(function () { target.syncFrom(source) })
+    }
+
+    // ---- Slideshow ----
+    property bool slideshow: false
+    property bool slidePaused: false
+    property int slideSeconds: Number(Settings.value("slideshow/seconds", 5))
+    onSlideSecondsChanged: Settings.setValue("slideshow/seconds", slideSeconds)
+    property bool slideShuffle: String(Settings.value("slideshow/shuffle", false)) === "true"
+    onSlideShuffleChanged: Settings.setValue("slideshow/shuffle", slideShuffle)
+    property bool slideWasFullscreen: false
+    property real slideProgress: 0
+
+    function startSlideshow() {
+        if (ImageList.count < 2) {
+            toast.show(qsTr("A slideshow needs more than one image"))
+            return
+        }
+        if (editing) endEdit(true)
+        if (gridOpen) closeGrid()
+        menu.close()
+        slideWasFullscreen = fullscreen
+        if (!fullscreen && slideFullscreen) win.showFullScreen()
+        slideshow = true
+        slidePaused = false
+        viewer.setMode("fit", false)
+        restartSlide()
+    }
+    function stopSlideshow() {
+        if (!slideshow) return
+        slideshow = false
+        slideAnim.stop()
+        slideProgress = 0
+        if (!slideWasFullscreen && fullscreen) win.showNormal()
+    }
+    function restartSlide() {
+        if (!slideshow) return
+        slideAnim.stop()
+        slideProgress = 0
+        slideAnim.duration = slideSeconds * 1000
+        slideAnim.start()
+        if (slidePaused) slideAnim.pause()
+    }
+    function toggleSlidePause() {
+        slidePaused = !slidePaused
+        if (slidePaused) slideAnim.pause(); else slideAnim.resume()
+    }
+    function slideNext() {
+        if (slideShuffle && ImageList.count > 2) {
+            let i = ImageList.currentIndex
+            while (i === ImageList.currentIndex)
+                i = Math.floor(Math.random() * ImageList.count)
+            navDirection = 1
+            ImageList.currentIndex = i
+        } else {
+            navDirection = 1
+            ImageList.currentIndex = (ImageList.currentIndex + 1) % ImageList.count
+        }
+        restartSlide()
+    }
+    NumberAnimation {
+        id: slideAnim
+        target: win
+        property: "slideProgress"
+        from: 0; to: 1
+        duration: 5000
+        onFinished: if (win.slideshow && !win.slidePaused) win.slideNext()
+    }
+    onHaveImageChanged: if (!haveImage) stopSlideshow()
+
     // ---- Details pane ----
     property bool paneWanted: String(Settings.value("view/details", false)) === "true"
     onPaneWantedChanged: Settings.setValue("view/details", paneWanted)
@@ -69,7 +304,7 @@ Window {
     property bool cropPortrait: false
 
     function startEdit() {
-        if (gridOpen)
+        if (gridOpen || slideshow)
             return
         if (!canEdit) {
             toast.show(ImageList.currentAnimated ? qsTr("Animated images can't be edited")
@@ -174,7 +409,7 @@ Window {
     function save(replace) {
         if (!dirty || Editor.busy)
             return
-        if (replace && !confirmReplace) {
+        if (replace && askReplace && !confirmReplace) {
             confirmReplace = true
             replaceTimer.restart()
             return
@@ -231,8 +466,11 @@ Window {
             win.navDirection = 0
         }
     }
-    Component.onCompleted: if (ImageList.count > 0)
-        viewer.show(ImageList.currentUrl, ImageList.currentAnimated, 0, ImageList.currentInfo)
+    Component.onCompleted: {
+        ColorScheme.refresh()
+        if (ImageList.count > 0)
+            viewer.show(ImageList.currentUrl, ImageList.currentAnimated, 0, ImageList.currentInfo)
+    }
 
     // Warm the cache for the neighbours so stepping through is instant.
     Image { visible: false; asynchronous: true; autoTransform: true; source: ImageList.count > 1 ? ImageList.urlAt(1) : "" }
@@ -241,7 +479,7 @@ Window {
     // ---- Chrome visibility ----
 
     property bool pointerActive: true
-    readonly property bool chromeShown: !haveImage || editing || pointerActive || topHover.hovered || barHover.hovered || editHover.hovered
+    readonly property bool chromeShown: !haveImage || editing || menu.open || cmpHover.hovered || pointerActive || topHover.hovered || barHover.hovered || editHover.hovered || slideHover.hovered
                                         || prevButton.hovered || nextButton.hovered || stripHover.hovered
     function poke() { pointerActive = true; idle.restart() }
     Timer { id: idle; interval: 2200; onTriggered: win.pointerActive = false }
@@ -264,13 +502,140 @@ Window {
             }
         }
 
+        AmbientBackground {
+            anchors.fill: parent
+            path: ImageList.currentPath
+            active: win.ambientOn && win.haveImage
+            strength: Math.min(0.9, win.ambientStrength + (win.slideshow ? 0.15 : 0))
+        }
+
         Viewer {
             id: viewer
-            anchors.fill: parent
+            x: 0
+            y: 0
+            height: parent.height
+            width: win.sideBySide ? Math.round((parent.width - 6) / 2) : parent.width
+            Behavior on width {
+                enabled: !win.fullscreen
+                NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault }
+            }
+            onZoomChanged: if (win.syncing && win.driver === viewer) viewer2.syncFrom(viewer)
+            onContentXChanged: if (win.syncing && win.driver === viewer) viewer2.syncFrom(viewer)
+            onContentYChanged: if (win.syncing && win.driver === viewer) viewer2.syncFrom(viewer)
+            onHasImageChanged: if (win.comparing && hasImage) win.syncAfterLoad(viewer2, viewer)
+            // A new image on either side: line the right side up with the left again.
+            onCurrentChanged: if (win.comparing) { win.driver = viewer; win.syncAfterLoad(viewer2, viewer) }
+            drift: win.slideshow && !win.slidePaused
+            defaultMode: win.defaultZoom
+            enlargeSmall: win.enlargeSmall
+            wheelZooms: win.wheelZooms
+            onWheelStep: (d) => d > 0 ? win.goNext() : win.goPrevious()
+            driftDuration: win.slideSeconds * 1000 + 1200
             visible: win.haveImage
             hideCursor: win.fullscreen && !win.chromeShown
             backdrop: win.backdrop
-            onActivity: win.poke()
+            onActivity: { win.driver = viewer; win.poke() }
+        }
+
+        // ---- Compare: the second image ----
+        Item {
+            id: cmpBox
+            visible: win.comparing
+            readonly property real sliderX: Math.round(parent.width * win.sliderPos)
+            x: win.sideBySide ? viewer.width + 6 : sliderX
+            y: 0
+            width: parent.width - x
+            height: parent.height
+            clip: true
+            Rectangle { anchors.fill: parent; color: Theme.bgDark; opacity: win.sideBySide ? 0 : 1 }
+            Viewer {
+                id: viewer2
+                x: win.sideBySide ? 0 : -cmpBox.x
+                width: win.sideBySide ? cmpBox.width : root.width
+                height: parent.height
+                backdrop: win.backdrop
+                defaultMode: win.defaultZoom
+                enlargeSmall: win.enlargeSmall
+                wheelZooms: true
+                hideCursor: viewer.hideCursor
+                onActivity: { win.driver = viewer2; win.poke() }
+                onZoomChanged: if (win.syncing && win.driver === viewer2) viewer.syncFrom(viewer2)
+                onContentXChanged: if (win.syncing && win.driver === viewer2) viewer.syncFrom(viewer2)
+                onContentYChanged: if (win.syncing && win.driver === viewer2) viewer.syncFrom(viewer2)
+                onHasImageChanged: if (win.comparing && hasImage) win.syncAfterLoad(viewer2, viewer)
+            // A new image on either side: line the right side up with the left again.
+            onCurrentChanged: if (win.comparing) { win.driver = viewer; win.syncAfterLoad(viewer2, viewer) }
+            }
+        }
+        // Gap between the two sides / the slider's divider with its handle.
+        Rectangle {
+            visible: win.comparing
+            x: win.sideBySide ? viewer.width + 2 : cmpBox.sliderX - 1
+            width: 2
+            height: parent.height
+            color: win.sideBySide ? Theme.outlineDim : Theme.text
+            opacity: win.sideBySide ? 1 : 0.9
+        }
+        Item {
+            id: sliderHandle
+            visible: win.comparing && !win.sideBySide
+            width: 44; height: 64
+            x: cmpBox.sliderX - width / 2
+            anchors.verticalCenter: parent.verticalCenter
+            Rectangle {
+                anchors.centerIn: parent
+                width: handleDrag.pressed ? 36 : handleHover.hovered ? 40 : 34
+                height: handleDrag.pressed ? 72 : 56
+                radius: handleDrag.pressed ? Theme.radiusMedium : width / 2
+                color: handleDrag.pressed ? Theme.primary : Theme.text
+                Behavior on width { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+                Behavior on height { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+                Behavior on radius { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+                Icon { anchors.centerIn: parent; path: Icons.drag_h; size: 22; color: Theme.bgDark }
+            }
+            HoverHandler { id: handleHover; cursorShape: Qt.SplitHCursor }
+            MouseArea {
+                id: handleDrag
+                anchors.fill: parent
+                anchors.margins: -8
+                cursorShape: Qt.SplitHCursor
+                onPositionChanged: (m) => {
+                    if (!pressed) return
+                    const p = mapToItem(root, m.x, m.y)
+                    win.sliderPos = Math.max(0.02, Math.min(0.98, p.x / root.width))
+                }
+            }
+        }
+        // Names on both sides
+        component SideLabel: Rectangle {
+            property string text
+            visible: win.comparing
+            y: win.chromeShown ? Theme.edge : -height - 8
+            Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+            width: Math.min(label.implicitWidth + 28, root.width / 2 - 40)
+            height: 32
+            radius: 16
+            color: Theme.chrome
+            border.color: Theme.outlineDim
+            Text {
+                id: label
+                anchors.centerIn: parent
+                width: Math.min(implicitWidth, parent.width - 28)
+                text: parent.text
+                elide: Text.ElideMiddle
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: Theme.textSmall + 1
+            }
+        }
+        SideLabel {
+            text: ImageList.currentName
+            x: win.sideBySide ? (viewer.width - width) / 2 : Math.max(Theme.edge, Math.min(cmpBox.sliderX - width - 16, (cmpBox.sliderX - width) / 2))
+        }
+        SideLabel {
+            text: win.compareIndex >= 0 ? ImageList.nameAt(win.compareIndex) : ""
+            x: win.sideBySide ? cmpBox.x + (cmpBox.width - width) / 2
+                              : Math.min(root.width - width - Theme.edge, Math.max(cmpBox.sliderX + 16, cmpBox.sliderX + (root.width - cmpBox.sliderX - width) / 2))
         }
 
         CropOverlay {
@@ -300,8 +665,8 @@ Window {
         Pill {
             id: topPill
             anchors.horizontalCenter: parent.horizontalCenter
-            y: win.chromeShown && win.haveImage ? Theme.edge : -height - 8
-            opacity: win.chromeShown && win.haveImage ? 1 : 0
+            y: win.chromeShown && win.haveImage && !win.comparing ? Theme.edge : -height - 8
+            opacity: win.chromeShown && win.haveImage && !win.comparing ? 1 : 0
             padding: 10
             spacing: 10
             Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
@@ -348,7 +713,7 @@ Window {
             signal clicked()
             width: 56; height: 56
             anchors.verticalCenter: parent.verticalCenter
-            readonly property bool shown: win.chromeShown && ImageList.count > 1 && !win.editing
+            readonly property bool shown: win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing
             x: atLeft ? (shown ? Theme.edge : -width - 8)
                       : (shown ? parent.width - width - Theme.edge : parent.width + 8)
             opacity: shown ? 1 : 0
@@ -393,8 +758,9 @@ Window {
         Pill {
             id: bar
             anchors.horizontalCenter: parent.horizontalCenter
-            y: win.chromeShown && win.haveImage && !win.editing ? parent.height - height - Theme.edge : parent.height + 8
-            opacity: win.chromeShown && win.haveImage && !win.editing ? 1 : 0
+            readonly property bool shown: win.chromeShown && win.haveImage && !win.editing && !win.slideshow && !win.comparing
+            y: shown ? parent.height - height - Theme.edge : parent.height + 8
+            opacity: shown ? 1 : 0
             padding: 6
             spacing: 2
             Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
@@ -493,6 +859,12 @@ Window {
             Divider {}
             Item { width: 6; height: 1 }
 
+            IconButton {
+                id: moreButton
+                icon: Icons.more; tip: qsTr("More")
+                checked: menu.open
+                onClicked: menu.open ? menu.close() : menu.show(moreButton.mapToItem(menu, moreButton.width + 6, -12))
+            }
             IconButton { visible: !win.compact; icon: Icons.open; tip: qsTr("Open (Ctrl+O)"); onClicked: dialog.open() }
             IconButton {
                 icon: win.fullscreen ? Icons.fullscreen_exit : Icons.fullscreen
@@ -538,6 +910,7 @@ Window {
                     kind: win.confirmReplace ? "filled" : "tonal"
                     accent: Theme.red
                     text: win.confirmReplace ? qsTr("Replace original?") : qsTr("Replace")
+                    // without the question: replace at once
                     enabled: win.dirty && !Editor.busy && Editor.canReplace(ImageList.currentPath)
                     busy: Editor.busy && win.savingReplace
                     onClicked: win.save(true)
@@ -585,7 +958,7 @@ Window {
         // ---- Filmstrip ----
         Rectangle {
             id: strip
-            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing
+            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing
             readonly property real thumb: 56
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(parent.width - 2 * (Theme.edge + 56 + 16), ImageList.count * (thumb + 8) + 24)
@@ -706,30 +1079,162 @@ Window {
             Keys.onEscapePressed: win.closeGrid()
         }
 
+        // ---- Compare controls ----
+        Pill {
+            id: cmpBar
+            readonly property bool shown: win.comparing && win.chromeShown
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: shown ? parent.height - height - Theme.edge : parent.height + 8
+            opacity: shown ? 1 : 0
+            visible: opacity > 0
+            padding: 6
+            spacing: 2
+            Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+            HoverHandler { id: cmpHover }
+
+            IconButton { icon: Icons.close; tip: qsTr("Stop comparing (Esc)"); onClicked: win.stopCompare() }
+            Item { width: 6; height: 1 }
+            Divider {}
+            Item { width: 6; height: 1 }
+            IconButton { icon: Icons.chevron_left; tip: qsTr("Left image: previous (Shift+←)"); onClicked: win.stepLeft(-1) }
+            IconButton { icon: Icons.chevron_right; tip: qsTr("Left image: next (Shift+→)"); onClicked: win.stepLeft(1) }
+            Item { width: 8; height: 1 }
+            ButtonGroup {
+                anchors.verticalCenter: parent.verticalCenter
+                options: [{ id: "side", label: qsTr("Side by side") }, { id: "slider", label: qsTr("Slider") }]
+                value: win.compareLayout
+                onPicked: (id) => { win.compareLayout = id; win.driver = viewer; win.syncAfterLoad(viewer2, viewer) }
+            }
+            Item { width: 8; height: 1 }
+            IconButton { icon: Icons.chevron_left; tip: qsTr("Right image: previous (←)"); onClicked: win.stepCompare(-1) }
+            IconButton { icon: Icons.chevron_right; tip: qsTr("Right image: next (→)"); onClicked: win.stepCompare(1) }
+            Item { width: 6; height: 1 }
+            Divider {}
+            Item { width: 6; height: 1 }
+            IconButton { icon: Icons.swap_sides; tip: qsTr("Swap sides (X)"); onClicked: win.swapCompare() }
+            IconButton {
+                icon: win.compareSync ? Icons.link : Icons.unlink
+                tip: win.compareSync ? qsTr("Zoom and position linked") : qsTr("Zoom and position separate")
+                checked: win.compareSync || win.compareLayout === "slider"
+                enabled: win.compareLayout === "side"
+                onClicked: { win.compareSync = !win.compareSync; win.driver = viewer; win.syncAfterLoad(viewer2, viewer) }
+            }
+        }
+
+        // ---- Slideshow controls ----
+        Pill {
+            id: slideBar
+            readonly property bool shown: win.slideshow && win.chromeShown
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: shown ? parent.height - height - Theme.edge : parent.height + 8
+            opacity: shown ? 1 : 0
+            visible: opacity > 0
+            padding: 6
+            spacing: 4
+            Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+            HoverHandler { id: slideHover }
+
+            IconButton { icon: Icons.stop; tip: qsTr("Stop (Esc)"); onClicked: win.stopSlideshow() }
+            IconButton {
+                icon: win.slidePaused ? Icons.play : Icons.pause
+                tip: win.slidePaused ? qsTr("Play (Space)") : qsTr("Pause (Space)")
+                checked: !win.slidePaused
+                onClicked: win.toggleSlidePause()
+            }
+            Item {
+                width: 150; height: 40
+                anchors.verticalCenter: parent.verticalCenter
+                WavyProgress {
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 6
+                    anchors.rightMargin: 6
+                    anchors.verticalCenter: parent.verticalCenter
+                    value: win.slideProgress
+                    amplitude: win.slidePaused ? 0 : 3
+                    Behavior on amplitude { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+                    NumberAnimation on phase {
+                        running: win.slideshow && !win.slidePaused
+                        from: 0; to: -2 * Math.PI; duration: 1400; loops: Animation.Infinite
+                    }
+                }
+            }
+            ButtonGroup {
+                anchors.verticalCenter: parent.verticalCenter
+                options: [{ id: 3, label: "3 s" }, { id: 5, label: "5 s" }, { id: 10, label: "10 s" }, { id: 30, label: "30 s" }]
+                value: win.slideSeconds
+                onPicked: (id) => { win.slideSeconds = id; win.restartSlide() }
+            }
+            IconButton {
+                icon: Icons.shuffle
+                tip: win.slideShuffle ? qsTr("Shuffle on") : qsTr("Shuffle off")
+                checked: win.slideShuffle
+                onClicked: win.slideShuffle = !win.slideShuffle
+            }
+            Item { width: 2; height: 1 }
+        }
+
         // ---- Toast ----
         Rectangle {
             id: toast
             property string message
-            function show(m) { message = m; shown = true; toastTimer.restart() }
+            property string actionText
+            property var action: null
+            // show(message) or show(message, "Undo", function () { ... })
+            function show(m, text, fn) {
+                message = m
+                actionText = text || ""
+                action = fn || null
+                shown = true
+                toastTimer.interval = actionText !== "" ? 6000 : 2600
+                toastTimer.restart()
+            }
             property bool shown: false
             anchors.horizontalCenter: parent.horizontalCenter
-            y: shown ? (strip.opacity > 0.5 ? strip.y : bar.opacity > 0.5 ? bar.y : parent.height - Theme.edge) - height - 12
+            y: shown ? (strip.opacity > 0.5 ? strip.y : bar.opacity > 0.5 ? bar.y : editBar.opacity > 0.5 ? editBar.y
+                        : slideBar.opacity > 0.5 ? slideBar.y : cmpBar.opacity > 0.5 ? cmpBar.y : parent.height - Theme.edge) - height - 12
                      : parent.height + 8
-            width: toastText.implicitWidth + 40
-            height: 44
+            width: toastRow.implicitWidth + (toast.actionText !== "" ? 24 : 40)
+            height: 48
+            HoverHandler { onHoveredChanged: hovered ? toastTimer.stop() : toastTimer.restart() }
             radius: height / 2
             color: Theme.surfaceHighest
             border.color: Theme.outline
             Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
-            Text {
-                id: toastText
+            Row {
+                id: toastRow
                 anchors.centerIn: parent
-                text: toast.message
-                color: Theme.text
-                font.family: Theme.font
-                font.pixelSize: Theme.textBody
+                spacing: 8
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: toast.message
+                    color: Theme.text
+                    font.family: Theme.font
+                    font.pixelSize: Theme.textBody
+                }
+                TextButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: toast.actionText !== ""
+                    kind: "text"
+                    text: toast.actionText
+                    onClicked: {
+                        const fn = toast.action
+                        toast.shown = false
+                        if (fn) fn()
+                    }
+                }
             }
             Timer { id: toastTimer; interval: 2600; onTriggered: toast.shown = false }
+        }
+
+        MoreMenu {
+            id: menu
+            anchors.fill: parent
+            ambientOn: win.ambientOn
+            screenName: win.screen ? win.screen.name : ""
+            onTriggered: (id, arg) => win.act(id, arg)
         }
     }
 
@@ -747,6 +1252,13 @@ Window {
         onCopied: (what) => toast.show(qsTr("Copied %1").arg(what.toLowerCase()))
     }
 
+    SettingsPage {
+        id: settingsPage
+        anchors.fill: parent
+        app: win
+        onCloseRequested: { settingsPage.open = false; root.forceActiveFocus() }
+    }
+
     readonly property bool compact: root.width < 980
 
     FileDialog {
@@ -758,35 +1270,55 @@ Window {
     }
 
     // ---- Keys ----
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequences: ["Right", "Space", "PgDown", "L"]; onActivated: win.goNext() }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequences: ["Left", "Backspace", "PgUp", "H"]; onActivated: win.goPrevious() }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequence: "Home"; onActivated: win.goFirst() }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequence: "End"; onActivated: win.goLast() }
-    Shortcut { enabled: !win.gridOpen && !win.cropping; sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: viewer.zoomBy(1.25, true) }
-    Shortcut { enabled: !win.gridOpen && !win.cropping; sequences: ["-", "Ctrl+-"]; onActivated: viewer.zoomBy(1 / 1.25, true) }
-    Shortcut { enabled: !win.gridOpen && !win.cropping; sequences: ["0", "Ctrl+0"]; onActivated: viewer.setMode("fit", true) }
-    Shortcut { enabled: !win.gridOpen && !win.cropping; sequence: "1"; onActivated: viewer.actualSize() }
-    Shortcut { enabled: !win.gridOpen; sequence: "T"; onActivated: win.cycleBackdrop() }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
-    Shortcut { enabled: !win.editing; sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
-    Shortcut { enabled: win.gridOpen; sequence: "Escape"; onActivated: win.closeGrid() }
-    Shortcut { enabled: !win.gridOpen; sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
-    Shortcut { sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
-    Shortcut { enabled: !win.gridOpen && !win.editing; sequence: "E"; onActivated: win.startEdit() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequences: ["Right", "PgDown", "L"]; onActivated: win.goNext() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "Space"; onActivated: win.goNext() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.slideshow)); sequence: "Space"; onActivated: win.toggleSlidePause() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequences: ["Left", "Backspace", "PgUp", "H"]; onActivated: win.goPrevious() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "Home"; onActivated: win.goFirst() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "End"; onActivated: win.goLast() }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: { win.driver = viewer; viewer.zoomBy(1.25, true) } }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["-", "Ctrl+-"]; onActivated: { win.driver = viewer; viewer.zoomBy(1 / 1.25, true) } }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["0", "Ctrl+0"]; onActivated: { win.driver = viewer; viewer.setMode("fit", true) } }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.gridOpen)); sequence: "Escape"; onActivated: win.closeGrid() }
+    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (menu.open)); sequence: "Escape"; onActivated: menu.close() }
+    Shortcut { enabled: !win.settingsOpen; sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "E"; onActivated: win.startEdit() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing)); sequence: "F5"; onActivated: win.slideshow ? win.stopSlideshow() : win.startSlideshow() }
+    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "A"; onActivated: win.ambientOn = !win.ambientOn }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing && !win.gridOpen && !win.slideshow)); sequences: ["Delete"]; onActivated: win.trashCurrent() }
+    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+C"; onActivated: win.act("copyImage", "") }
+    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
     // Edit mode
     readonly property bool tools: editing && !cropping
-    Shortcut { enabled: win.tools; sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
-    Shortcut { enabled: win.tools; sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
-    Shortcut { enabled: win.tools; sequence: "H"; onActivated: win.flip(true) }
-    Shortcut { enabled: win.tools; sequence: "V"; onActivated: win.flip(false) }
-    Shortcut { enabled: win.tools; sequence: "C"; onActivated: win.startCrop() }
-    Shortcut { enabled: win.tools; sequence: "Ctrl+Z"; onActivated: win.undo() }
-    Shortcut { enabled: win.tools; sequence: "Ctrl+S"; onActivated: win.save(false) }
-    Shortcut { enabled: win.tools; sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
-    Shortcut { enabled: win.tools; sequence: "Escape"; onActivated: win.escapeEdit() }
-    Shortcut { enabled: win.cropping; sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
-    Shortcut { enabled: win.cropping; sequence: "Escape"; onActivated: win.cancelCrop() }
-    Shortcut { sequences: ["Ctrl+O"]; onActivated: dialog.open() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "H"; onActivated: win.flip(true) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "V"; onActivated: win.flip(false) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "C"; onActivated: win.startCrop() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Escape"; onActivated: win.escapeEdit() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.cropping)); sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
+    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.cropping)); sequence: "Escape"; onActivated: win.cancelCrop() }
+    Shortcut { enabled: !win.settingsOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
+    Shortcut { sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
+    Shortcut { enabled: win.settingsOpen; sequence: "Escape"; onActivated: settingsPage.closeRequested() }
+    // Compare
+    Shortcut { enabled: !win.settingsOpen && !win.comparing && !win.editing && !win.gridOpen && !win.slideshow; sequence: "K"; onActivated: win.startCompare() }
+    Shortcut { enabled: !win.settingsOpen && win.comparing && !menu.open; sequences: ["Escape", "K"]; onActivated: win.stopCompare() }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequences: ["Right", "Space", "PgDown"]; onActivated: win.stepCompare(1) }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequences: ["Left", "Backspace", "PgUp"]; onActivated: win.stepCompare(-1) }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "Shift+Right"; onActivated: win.stepLeft(1) }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "Shift+Left"; onActivated: win.stepLeft(-1) }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "X"; onActivated: win.swapCompare() }
+    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "M"; onActivated: win.compareLayout = win.compareLayout === "side" ? "slider" : "side" }
     Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: Qt.quit() }
 }

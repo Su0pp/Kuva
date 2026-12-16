@@ -138,6 +138,7 @@ void parseTiff(const QByteArray &d, QVariantMap &out)
         case 0x010F: make = asString(t, e); break;
         case 0x0110: model = asString(t, e); break;
         case 0x0131: out.insert(QStringLiteral("software"), asString(t, e)); break;
+        case 0x0112: out.insert(QStringLiteral("orientation"), int(asNumber(t, e))); break;
         case 0x013B: out.insert(QStringLiteral("artist"), asString(t, e)); break;
         case 0x8298: out.insert(QStringLiteral("copyright"), asString(t, e)); break;
         case 0x0132: if (!out.contains(QStringLiteral("taken"))) out.insert(QStringLiteral("modifiedExif"), asString(t, e)); break;

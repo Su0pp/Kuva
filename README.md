@@ -102,6 +102,64 @@ plugins are installed; nothing to configure.
   them with a note.
 - The toolbar drops Fill, 100% and Open when the window is narrow (they keep their keys).
 
+## Stage 5: slideshow, wallpaper and more
+
+- The ⋮ button opens a menu: Slideshow, Set as wallpaper, Copy image, Copy path,
+  Show in folder, Ambient background (switch) and Move to Trash.
+- Ambient background: a soft, blurred glow of the image fills the space around it and
+  crossfades as you move between images. A (or the menu switch) turns it off. Remembered.
+- Slideshow (F5): goes fullscreen (and back afterwards, if you weren't), hides the
+  toolbar and filmstrip, and slowly drifts closer into each image. Moving the mouse shows
+  its controls: stop, play/pause, a wavy M3 Expressive progress bar (it flattens when
+  paused), 3 / 5 / 10 / 30 seconds, and shuffle. Space pauses, the arrows step and restart
+  the timer, Esc stops. Interval and shuffle are remembered.
+- Set as wallpaper: through hyprpaper (`hyprctl hyprpaper wallpaper`, with a preload for older
+  versions), the same way shell-new does it, or `swww` when hyprpaper isn't there. With
+  two or more monitors the menu asks: All monitors or one of them (named as Hyprland
+  names them). The choice is also written to `~/.local/state/shell-new/wallpapers`, so
+  shell-new restores it at startup and Kansio's wallpaper colours follow.
+- Copy image (Ctrl+C) puts the picture on the clipboard (PNG, JPEG, WebP… for editors and
+  chats) together with its file (for file managers). Copy path is Ctrl+Shift+C.
+- Move to Trash (Delete) uses the standard Linux trash (the drive's own trash on other
+  drives, like Kansio), moves on to the next image and shows an Undo button for a few
+  seconds. Notifications with a button stay while hovered.
+
+## Stage 6: settings and wallpaper colours
+
+- Colours follow the wallpaper shell-new set on the monitor Kuva is on, with the same engine
+  as Kansio (so both apps get identical colours): the wallpaper's most vivid hue turns
+  Tokyo Night's accents and surfaces, keeping their lightness; red, green, yellow and the
+  other meaning colours only lean towards it. Picking a new wallpaper (in shell-new, or
+  Kuva's own "Set as wallpaper") fades the colours over live. Sources, first match wins:
+  `~/.local/state/shell-new/palette.json`, then shell-new's `wallpapers` file, then
+  `hyprctl hyprpaper listactive`. No wallpaper found: Tokyo Night.
+- Settings (Ctrl+, or ⋮ → Settings), applied at once and remembered:
+  - Appearance: colours (Wallpaper / Tokyo Night, with the picked colour and the wallpaper's
+    name), ambient background and its strength, what's behind transparent images
+  - Viewing: open images at Fit / Fill / 100%, enlarge small images to fit, mouse wheel
+    zooms or changes image (then Ctrl+wheel zooms), loop through the folder (off: a little
+    bounce at either end), filmstrip
+  - Slideshow: time per image, shuffle, go fullscreen
+  - Editing: save quality (85–100), ask before replacing the original
+  - Files: sort order, show hidden images (names starting with a dot; off by default now)
+
+## Stage 7: huge images, RAW, compare
+
+- Huge images (over 16384 px on a side, like long panoramas): the scaled-down base shows at
+  once; zoom in past its sharpness and the part on screen is rendered at full detail on a
+  worker thread and laid over it (a small spinning shape in the corner while it comes).
+  Panning around only copies pixels: the full image is decoded once and kept while you look
+  at it. Mipmaps are off for these, which saves GPU memory.
+- RAW files: the camera's embedded JPEG preview (usually full size) shows straight away,
+  turned the right way up, while the RAW itself decodes, and the RAW fades in over it.
+  Without kimageformats + libraw, the preview stays, with a small note saying so, instead
+  of an error. Thumbnails of RAW files use the preview too, which is much faster.
+- Big JPEGs (over 3 MB) show a quick low-resolution version first.
+- Compare (K, or ⋮ → Compare): the current image and the next one, side by side or with a
+  slider divider you drag. Zoom and position stay linked (the link button turns it off
+  side by side). ← / → change the right-hand image, Shift+← / → the left one, X swaps
+  sides, M switches layout, Esc or K stops.
+
 ## Keys
 
 | Key | Action |
@@ -117,6 +175,12 @@ plugins are installed; nothing to configure.
 | G | All images (grid) / back |
 | I, Ctrl+I | Details pane |
 | E | Edit |
+| F5 | Slideshow (Space pauses, Esc stops) |
+| A | Ambient background on / off |
+| Ctrl+C / Ctrl+Shift+C | Copy image / copy path |
+| Delete | Move to Trash (with Undo) |
+| Ctrl+, | Settings |
+| K | Compare (in it: ←/→ right image, Shift+←/→ left image, X swap, M layout, Esc stop) |
 
 In edit mode:
 
@@ -142,6 +206,11 @@ In edit mode:
 - `src/thumbnails.*` – thumbnail provider and shared cache.
 - `src/exif.*` – EXIF reader and the metadata fix-up for saved JPEGs.
 - `src/editor.*` – applies edits to the full-size file and saves it in the background.
+- `src/actions.*` – wallpaper, clipboard and trash.
+- `src/colorscheme.*` – wallpaper colours (same engine as Kansio's).
+- `src/bigimages.*` – RAW previews and full-detail parts of huge images.
+- `qml/SettingsPage.qml`, `qml/Switch.qml` – settings.
+- `qml/MoreMenu.qml`, `qml/AmbientBackground.qml`, `qml/WavyProgress.qml` – menu, glow, slideshow progress.
 - `qml/DetailsPane.qml`, `qml/CropOverlay.qml`, `qml/TextButton.qml` – details pane, crop frame, buttons.
 - `qml/GridPage.qml`, `qml/Thumb.qml`, `qml/ButtonGroup.qml` – grid page and its pieces.
 - `qml/Theme.qml` – colours, type, corner radii, motion curves. Swap in Kansio's values here if they differ.

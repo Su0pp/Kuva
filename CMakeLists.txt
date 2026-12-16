@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.1.0 LANGUAGES CXX)
+project(kuva VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,6 +14,9 @@ qt_add_executable(kuva
     src/thumbnails.h src/thumbnails.cpp
     src/exif.h src/exif.cpp
     src/editor.h src/editor.cpp
+    src/actions.h src/actions.cpp
+    src/colorscheme.h src/colorscheme.cpp
+    src/bigimages.h src/bigimages.cpp
 )
 
 set(KUVA_QML
@@ -33,6 +36,11 @@ set(KUVA_QML
     qml/TextButton.qml
     qml/CropOverlay.qml
     qml/DetailsPane.qml
+    qml/AmbientBackground.qml
+    qml/WavyProgress.qml
+    qml/MoreMenu.qml
+    qml/Switch.qml
+    qml/SettingsPage.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.

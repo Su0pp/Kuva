@@ -4,40 +4,44 @@ import QtQuick
 // Tokyo Night colours with Material 3 Expressive shapes and motion.
 // Colour names avoid the `on` + capital prefix, which QML reads as a signal handler.
 QtObject {
+    // Colours from ColorScheme (C++): Tokyo Night, or turned towards the wallpaper.
+    // Main binds this; any name missing falls back to the Tokyo Night value here.
+    property var pal: ({})
+
     // Surfaces, darkest to lightest
-    readonly property color bgDark: "#16161e"
-    readonly property color bg: "#1a1b26"
-    readonly property color surface: "#1f2335"
-    readonly property color surfaceHigh: "#24283b"
-    readonly property color surfaceHighest: "#292e42"
-    readonly property color outline: "#3b4261"
-    readonly property color outlineDim: "#2a2f45"
+    readonly property color bgDark: pal.bgDark ?? "#16161e"
+    readonly property color bg: pal.bg ?? "#1a1b26"
+    readonly property color surface: pal.surface ?? "#1f2335"
+    readonly property color surfaceHigh: pal.surfaceHigh ?? "#24283b"
+    readonly property color surfaceHighest: pal.surfaceHighest ?? "#292e42"
+    readonly property color outline: pal.outline ?? "#3b4261"
+    readonly property color outlineDim: pal.outlineDim ?? "#2a2f45"
 
     // Text
-    readonly property color text: "#c0caf5"
-    readonly property color textDim: "#a9b1d6"
-    readonly property color textMuted: "#737aa2"
-    readonly property color textFaint: "#565f89"
+    readonly property color text: pal.text ?? "#c0caf5"
+    readonly property color textDim: pal.textDim ?? "#a9b1d6"
+    readonly property color textMuted: pal.textMuted ?? "#737aa2"
+    readonly property color textFaint: pal.textFaint ?? "#565f89"
 
     // Accents
-    readonly property color blue: "#7aa2f7"
-    readonly property color cyan: "#7dcfff"
-    readonly property color purple: "#bb9af7"
-    readonly property color magenta: "#ff007c"
-    readonly property color green: "#9ece6a"
-    readonly property color yellow: "#e0af68"
-    readonly property color orange: "#ff9e64"
-    readonly property color red: "#f7768e"
+    readonly property color blue: pal.blue ?? "#7aa2f7"
+    readonly property color cyan: pal.cyan ?? "#7dcfff"
+    readonly property color purple: pal.purple ?? "#bb9af7"
+    readonly property color magenta: pal.magenta ?? "#ff007c"
+    readonly property color green: pal.green ?? "#9ece6a"
+    readonly property color yellow: pal.yellow ?? "#e0af68"
+    readonly property color orange: pal.orange ?? "#ff9e64"
+    readonly property color red: pal.red ?? "#f7768e"
 
     readonly property color primary: blue
-    readonly property color primaryText: "#16161e"
-    readonly property color primaryContainer: "#2f3f6b"
-    readonly property color primaryContainerText: "#c8d8ff"
-    readonly property color secondaryContainer: "#3a3360"
-    readonly property color secondaryContainerText: "#e3d4ff"
+    readonly property color primaryText: pal.primaryText ?? "#16161e"
+    readonly property color primaryContainer: pal.primaryContainer ?? "#2f3f6b"
+    readonly property color primaryContainerText: pal.primaryContainerText ?? "#c8d8ff"
+    readonly property color secondaryContainer: pal.secondaryContainer ?? "#3a3360"
+    readonly property color secondaryContainerText: pal.secondaryContainerText ?? "#e3d4ff"
 
     // Translucent surface for chrome floating over the image
-    readonly property color chrome: Qt.rgba(0.122, 0.137, 0.208, 0.88)
+    readonly property color chrome: Qt.rgba(surface.r, surface.g, surface.b, 0.88)
 
     // Type
     readonly property string font: "Google Sans"

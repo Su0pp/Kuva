@@ -1,6 +1,7 @@
 #include "imagelist.h"
 
 #include "exif.h"
+#include "bigimages.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -9,6 +10,8 @@
 #include <QSet>
 #include <QSettings>
 #include <algorithm>
+
+static QUrl versionedUrl(const QString &path, int rev);
 
 namespace {
 
@@ -168,6 +171,8 @@ void ImageList::rescan(const QString &keepPath)
     const auto infos = dir.entryInfoList(QDir::Files | QDir::Readable | QDir::Hidden);
     const QString keepName = QFileInfo(keepPath).fileName();
     for (const QFileInfo &e : infos) {
+        if (e.fileName() != keepName && !m_showHidden && e.fileName().startsWith(QLatin1Char('.')))
+            continue;
         if (extensions().contains(e.suffix().toLower()) || e.fileName() == keepName)
             entries.append({ e.fileName(), e.suffix().toLower(), e.size(), e.lastModified().toMSecsSinceEpoch() });
     }
@@ -261,16 +266,34 @@ void ImageList::setCurrentIndex(int index)
     emit currentChanged();
 }
 
-void ImageList::next()
+bool ImageList::next()
 {
-    if (!m_files.isEmpty())
-        setCurrentIndex((m_index + 1) % m_files.size());
+    if (m_files.isEmpty())
+        return false;
+    if (!m_wrap && m_index >= m_files.size() - 1)
+        return false;
+    setCurrentIndex((m_index + 1) % m_files.size());
+    return true;
 }
 
-void ImageList::previous()
+bool ImageList::previous()
 {
-    if (!m_files.isEmpty())
-        setCurrentIndex((m_index - 1 + m_files.size()) % m_files.size());
+    if (m_files.isEmpty())
+        return false;
+    if (!m_wrap && m_index <= 0)
+        return false;
+    setCurrentIndex((m_index - 1 + m_files.size()) % m_files.size());
+    return true;
+}
+
+void ImageList::setShowHidden(bool on)
+{
+    if (on == m_showHidden)
+        return;
+    m_showHidden = on;
+    emit optionsChanged();
+    if (!m_folder.isEmpty())
+        rescan(currentPath());
 }
 
 void ImageList::first() { setCurrentIndex(0); }
@@ -281,15 +304,6 @@ QString ImageList::currentPath() const
     if (m_index < 0 || m_index >= m_files.size())
         return {};
     return m_folder + QLatin1Char('/') + m_files.at(m_index);
-}
-
-// A "?r=N" query (ignored when the file is read) makes Qt's image cache load it afresh.
-static QUrl versionedUrl(const QString &path, int rev)
-{
-    QUrl url = QUrl::fromLocalFile(path);
-    if (rev > 0)
-        url.setQuery(QStringLiteral("r=%1").arg(rev));
-    return url;
 }
 
 QUrl ImageList::currentUrl() const
@@ -331,6 +345,55 @@ QUrl ImageList::urlAt(int offset) const
     return versionedUrl(p, m_fileRevision.value(p));
 }
 
+// What the header says, without decoding: width/height (after EXIF rotation; 0 if
+// unknown), alpha, vector, raw, bytes, format.
+// A "?r=N" query (ignored when the file is read) makes Qt's image cache load it afresh.
+static QUrl versionedUrl(const QString &path, int rev)
+{
+    QUrl url = QUrl::fromLocalFile(path);
+    if (rev > 0)
+        url.setQuery(QStringLiteral("r=%1").arg(rev));
+    return url;
+}
+
+QVariantMap ImageList::headerInfo(const QString &p, bool *animated)
+{
+    QVariantMap info;
+    const QFileInfo fi(p);
+    const QString ext = fi.suffix().toLower();
+    QImageReader reader(p);
+    if (animated)
+        *animated = reader.supportsAnimation() && reader.imageCount() != 1;
+    QSize size = reader.size();
+    if (size.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))
+        size.transpose();
+    const QImage::Format fmt = reader.imageFormat();
+    info.insert(QStringLiteral("width"), size.isValid() ? size.width() : 0);
+    info.insert(QStringLiteral("height"), size.isValid() ? size.height() : 0);
+    info.insert(QStringLiteral("alpha"), fmt != QImage::Format_Invalid ? QImage(1, 1, fmt).hasAlphaChannel() : mayHaveAlpha(ext));
+    info.insert(QStringLiteral("vector"), ext == QLatin1String("svg") || ext == QLatin1String("svgz"));
+    info.insert(QStringLiteral("raw"), BigImages::isRaw(p));
+    info.insert(QStringLiteral("bytes"), fi.size());
+    info.insert(QStringLiteral("format"), ext.toUpper());
+    return info;
+}
+
+QVariantMap ImageList::entryAt(int index) const
+{
+    QVariantMap e;
+    if (index < 0 || index >= m_files.size())
+        return e;
+    const QString p = m_folder + QLatin1Char('/') + m_files.at(index);
+    bool animated = false;
+    e.insert(QStringLiteral("info"), headerInfo(p, &animated));
+    e.insert(QStringLiteral("animated"), animated);
+    e.insert(QStringLiteral("path"), p);
+    e.insert(QStringLiteral("name"), m_files.at(index));
+    e.insert(QStringLiteral("url"), versionedUrl(p, m_fileRevision.value(p)));
+    e.insert(QStringLiteral("index"), index);
+    return e;
+}
+
 void ImageList::updateCurrentInfo()
 {
     const QString p = currentPath();
@@ -345,21 +408,8 @@ void ImageList::updateCurrentInfo()
     const QString ext = fi.suffix().toLower();
     m_size = QLocale().formattedDataSize(fi.size(), 1, QLocale::DataSizeTraditionalFormat);
 
-    // Header only: nothing is decoded here.
-    QImageReader reader(p);
-    m_animated = reader.supportsAnimation() && reader.imageCount() != 1;
-    QSize size = reader.size();
-    if (size.isValid() && (reader.transformation() & QImageIOHandler::TransformationRotate90))
-        size.transpose();
-    const QImage::Format fmt = reader.imageFormat();
-    const bool alpha = fmt != QImage::Format_Invalid ? QImage(1, 1, fmt).hasAlphaChannel() : mayHaveAlpha(ext);
-    const bool vector = ext == QLatin1String("svg") || ext == QLatin1String("svgz");
-
-    m_info.insert(QStringLiteral("width"), size.isValid() ? size.width() : 0);
-    m_info.insert(QStringLiteral("height"), size.isValid() ? size.height() : 0);
-    m_info.insert(QStringLiteral("alpha"), alpha);
-    m_info.insert(QStringLiteral("vector"), vector);
-    m_info.insert(QStringLiteral("format"), ext.toUpper());
+    m_info = headerInfo(p, &m_animated);
+    const QImage::Format fmt = QImageReader(p).imageFormat();
 
     m_details = Exif::read(p);
     m_details.insert(QStringLiteral("modified"), fi.lastModified().toString(Qt::ISODate));

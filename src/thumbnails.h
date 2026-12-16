@@ -25,3 +25,15 @@ public:
 private:
     QThreadPool m_pool;
 };
+
+// A tiny, heavily blurred version of an image for the ambient background behind it.
+// QML: Image { source: "image://ambient/" + encodeURIComponent(path) }
+class AmbientProvider : public QQuickAsyncImageProvider
+{
+public:
+    AmbientProvider();
+    QQuickImageResponse *requestImageResponse(const QString &id, const QSize &requestedSize) override;
+
+private:
+    QThreadPool m_pool;
+};

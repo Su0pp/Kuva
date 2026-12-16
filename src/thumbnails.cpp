@@ -1,5 +1,7 @@
 #include "thumbnails.h"
 
+#include "bigimages.h"
+
 #include <QAtomicInt>
 #include <QCryptographicHash>
 #include <QDir>
@@ -26,6 +28,15 @@ QString cacheRoot()
 // Decode at (about) `px` on the longer side. JPEG and SVG decode straight at that size.
 QImage makeThumbnail(const QString &path, int px)
 {
+    // RAW: the camera's own preview is far quicker than decoding the RAW.
+    if (BigImages::isRaw(path)) {
+        QImage pre = BigImages::rawPreview(path);
+        if (!pre.isNull()) {
+            if (std::max(pre.width(), pre.height()) > px)
+                pre = pre.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            return pre.convertToFormat(QImage::Format_RGB32);
+        }
+    }
     QImageReader reader(path);
     reader.setAutoTransform(true);
     QSize size = reader.size();
@@ -200,6 +211,91 @@ QQuickImageResponse *ThumbnailProvider::requestImageResponse(const QString &id, 
     }
     const QString path = QUrl::fromPercentEncoding(rest.toUtf8());
     auto *response = new ThumbResponse(path, requestedSize, radius);
+    m_pool.start(response);
+    return response;
+}
+
+// ---------------------------------------------------------------- ambient
+
+namespace {
+
+// Separable box blur on a small ARGB32 image; three passes approximate a Gaussian.
+void boxBlur(QImage &img, int r)
+{
+    const int w = img.width(), h = img.height();
+    QImage tmp(img.size(), img.format());
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int horizontal = 1; horizontal >= 0; --horizontal) {
+            const QImage &src = horizontal ? img : tmp;
+            QImage &dst = horizontal ? tmp : img;
+            const int n = horizontal ? h : w, len = horizontal ? w : h;
+            for (int line = 0; line < n; ++line) {
+                for (int i = 0; i < len; ++i) {
+                    int a = 0, rr = 0, g = 0, b = 0, cnt = 0;
+                    for (int k = -r; k <= r; ++k) {
+                        const int j = std::clamp(i + k, 0, len - 1);
+                        const QRgb px = horizontal ? src.pixel(j, line) : src.pixel(line, j);
+                        a += qAlpha(px); rr += qRed(px); g += qGreen(px); b += qBlue(px); ++cnt;
+                    }
+                    const QRgb out = qRgba(rr / cnt, g / cnt, b / cnt, a / cnt);
+                    if (horizontal) dst.setPixel(i, line, out); else dst.setPixel(line, i, out);
+                }
+            }
+        }
+    }
+}
+
+class AmbientResponse : public QQuickImageResponse, public QRunnable
+{
+public:
+    explicit AmbientResponse(const QString &path) : m_path(path) { setAutoDelete(false); }
+
+    void run() override
+    {
+        QImage img = Thumbnails::get(m_path, 128);
+        if (img.isNull()) {
+            m_error = QStringLiteral("No image");
+        } else {
+            // Square-ish and small; the blur hides everything but the colour layout.
+            img = img.convertToFormat(QImage::Format_ARGB32)
+                      .scaled(40, 40, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            // Transparent pixels would show the window colour; flatten on a dark base.
+            QImage flat(img.size(), QImage::Format_ARGB32);
+            flat.fill(QColor(0x16, 0x16, 0x1e));
+            QPainter p(&flat);
+            p.drawImage(0, 0, img);
+            p.end();
+            boxBlur(flat, 4);
+            m_image = flat;
+        }
+        emit finished();
+    }
+    QQuickTextureFactory *textureFactory() const override
+    {
+        return m_image.isNull() ? nullptr : QQuickTextureFactory::textureFactoryForImage(m_image);
+    }
+    QString errorString() const override { return m_error; }
+
+private:
+    QString m_path;
+    QImage m_image;
+    QString m_error;
+};
+
+} // namespace
+
+AmbientProvider::AmbientProvider()
+{
+    m_pool.setMaxThreadCount(1);
+}
+
+QQuickImageResponse *AmbientProvider::requestImageResponse(const QString &id, const QSize &)
+{
+    QString rest = id;
+    const int q = rest.indexOf(QLatin1Char('?'));
+    if (q >= 0)
+        rest.truncate(q);
+    auto *response = new AmbientResponse(QUrl::fromPercentEncoding(rest.toUtf8()));
     m_pool.start(response);
     return response;
 }
