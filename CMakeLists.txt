@@ -11,6 +11,9 @@ qt_add_executable(kuva
     src/main.cpp
     src/imagelist.h src/imagelist.cpp
     src/settings.h
+    src/thumbnails.h src/thumbnails.cpp
+    src/exif.h src/exif.cpp
+    src/editor.h src/editor.cpp
 )
 
 set(KUVA_QML
@@ -24,6 +27,12 @@ set(KUVA_QML
     qml/ExpressiveShape.qml
     qml/Viewer.qml
     qml/EmptyState.qml
+    qml/Thumb.qml
+    qml/ButtonGroup.qml
+    qml/GridPage.qml
+    qml/TextButton.qml
+    qml/CropOverlay.qml
+    qml/DetailsPane.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.

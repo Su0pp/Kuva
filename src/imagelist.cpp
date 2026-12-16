@@ -1,10 +1,13 @@
 #include "imagelist.h"
 
+#include "exif.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLocale>
 #include <QSet>
+#include <QSettings>
 #include <algorithm>
 
 namespace {
@@ -108,6 +111,10 @@ bool mayHaveAlpha(const QString &ext)
 ImageList::ImageList(QObject *parent)
     : QObject(parent)
 {
+    QSettings settings(QStringLiteral("kuva"), QStringLiteral("kuva"));
+    m_sortKey = std::clamp(settings.value(QStringLiteral("browse/sortKey"), 0).toInt(), 0, 3);
+    m_sortAscending = settings.value(QStringLiteral("browse/sortAscending"), true).toBool();
+
     m_rescanTimer.setSingleShot(true);
     m_rescanTimer.setInterval(250);
     connect(&m_rescanTimer, &QTimer::timeout, this, [this] { rescan(currentPath()); });
@@ -157,14 +164,38 @@ bool ImageList::open(const QString &pathOrUrl)
 void ImageList::rescan(const QString &keepPath)
 {
     QDir dir(m_folder);
-    QStringList files;
-    const auto entries = dir.entryInfoList(QDir::Files | QDir::Readable | QDir::Hidden);
+    QList<Entry> entries;
+    const auto infos = dir.entryInfoList(QDir::Files | QDir::Readable | QDir::Hidden);
     const QString keepName = QFileInfo(keepPath).fileName();
-    for (const QFileInfo &e : entries) {
+    for (const QFileInfo &e : infos) {
         if (extensions().contains(e.suffix().toLower()) || e.fileName() == keepName)
-            files << e.fileName();
+            entries.append({ e.fileName(), e.suffix().toLower(), e.size(), e.lastModified().toMSecsSinceEpoch() });
     }
-    std::sort(files.begin(), files.end(), naturalLess);
+    m_entries = entries;
+    applySort(keepName, keepPath.isEmpty());
+}
+
+void ImageList::applySort(const QString &keepName, bool forceCurrent)
+{
+    const int key = m_sortKey;
+    const bool asc = m_sortAscending;
+    // Ties always fall back to the name, in the same direction.
+    std::stable_sort(m_entries.begin(), m_entries.end(), [key, asc](const Entry &a, const Entry &b) {
+        const Entry &x = asc ? a : b;
+        const Entry &y = asc ? b : a;
+        switch (key) {
+        case 1: if (x.size != y.size) return x.size < y.size; break;
+        case 2: if (x.mtime != y.mtime) return x.mtime < y.mtime; break;
+        case 3: if (x.suffix != y.suffix) return naturalLess(x.suffix, y.suffix); break;
+        default: break;
+        }
+        return naturalLess(x.name, y.name);
+    });
+
+    QStringList files;
+    files.reserve(m_entries.size());
+    for (const Entry &e : std::as_const(m_entries))
+        files << e.name;
 
     int index = keepName.isEmpty() ? -1 : int(files.indexOf(keepName));
     if (index < 0 && !files.isEmpty()) {
@@ -172,13 +203,50 @@ void ImageList::rescan(const QString &keepPath)
         index = std::clamp(m_index, 0, int(files.size()) - 1);
     }
     const QString oldPath = currentPath();
+    const bool listSame = files == m_files;
     m_files = files;
     m_index = files.isEmpty() ? -1 : index;
-    emit listChanged();
-    if (currentPath() != oldPath || keepPath.isEmpty()) {
+    if (!listSame || forceCurrent) {
+        m_paths.clear();
+        m_paths.reserve(files.size());
+        for (const QString &f : std::as_const(files))
+            m_paths << m_folder + QLatin1Char('/') + f;
+        emit listChanged();
+    }
+    if (currentPath() != oldPath || forceCurrent) {
         updateCurrentInfo();
         emit currentChanged();
+    } else if (!listSame) {
+        emit currentChanged(); // same file, new index
     }
+}
+
+void ImageList::setSortKey(int key)
+{
+    key = std::clamp(key, 0, 3);
+    if (key == m_sortKey)
+        return;
+    m_sortKey = key;
+    QSettings(QStringLiteral("kuva"), QStringLiteral("kuva")).setValue(QStringLiteral("browse/sortKey"), key);
+    emit sortChanged();
+    if (!m_folder.isEmpty())
+        applySort(currentName(), false);
+}
+
+void ImageList::setSortAscending(bool asc)
+{
+    if (asc == m_sortAscending)
+        return;
+    m_sortAscending = asc;
+    QSettings(QStringLiteral("kuva"), QStringLiteral("kuva")).setValue(QStringLiteral("browse/sortAscending"), asc);
+    emit sortChanged();
+    if (!m_folder.isEmpty())
+        applySort(currentName(), false);
+}
+
+QString ImageList::nameAt(int index) const
+{
+    return (index < 0 || index >= m_files.size()) ? QString() : m_files.at(index);
 }
 
 void ImageList::setCurrentIndex(int index)
@@ -215,10 +283,37 @@ QString ImageList::currentPath() const
     return m_folder + QLatin1Char('/') + m_files.at(m_index);
 }
 
+// A "?r=N" query (ignored when the file is read) makes Qt's image cache load it afresh.
+static QUrl versionedUrl(const QString &path, int rev)
+{
+    QUrl url = QUrl::fromLocalFile(path);
+    if (rev > 0)
+        url.setQuery(QStringLiteral("r=%1").arg(rev));
+    return url;
+}
+
 QUrl ImageList::currentUrl() const
 {
     const QString p = currentPath();
-    return p.isEmpty() ? QUrl() : QUrl::fromLocalFile(p);
+    return p.isEmpty() ? QUrl() : versionedUrl(p, m_fileRevision.value(p));
+}
+
+void ImageList::reloadCurrent()
+{
+    const QString p = currentPath();
+    if (p.isEmpty())
+        return;
+    m_fileRevision[p] = ++m_revision;
+    QFileInfo fi(p);
+    for (Entry &e : m_entries) {
+        if (e.name == fi.fileName()) {
+            e.size = fi.size();
+            e.mtime = fi.lastModified().toMSecsSinceEpoch();
+        }
+    }
+    updateCurrentInfo();
+    emit listChanged();
+    emit currentChanged();
 }
 
 QString ImageList::currentName() const
@@ -232,13 +327,15 @@ QUrl ImageList::urlAt(int offset) const
         return {};
     const int n = m_files.size();
     const int i = ((m_index + offset) % n + n) % n;
-    return QUrl::fromLocalFile(m_folder + QLatin1Char('/') + m_files.at(i));
+    const QString p = m_folder + QLatin1Char('/') + m_files.at(i);
+    return versionedUrl(p, m_fileRevision.value(p));
 }
 
 void ImageList::updateCurrentInfo()
 {
     const QString p = currentPath();
     m_info.clear();
+    m_details.clear();
     if (p.isEmpty()) {
         m_size.clear();
         m_animated = false;
@@ -263,6 +360,12 @@ void ImageList::updateCurrentInfo()
     m_info.insert(QStringLiteral("alpha"), alpha);
     m_info.insert(QStringLiteral("vector"), vector);
     m_info.insert(QStringLiteral("format"), ext.toUpper());
+
+    m_details = Exif::read(p);
+    m_details.insert(QStringLiteral("modified"), fi.lastModified().toString(Qt::ISODate));
+    m_details.insert(QStringLiteral("folder"), fi.absolutePath());
+    m_details.insert(QStringLiteral("bytes"), fi.size());
+    m_details.insert(QStringLiteral("depth"), fmt == QImage::Format_Invalid ? 0 : QImage(1, 1, fmt).depth());
 }
 
 QString ImageList::errorFor(const QUrl &url) const
