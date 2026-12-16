@@ -1,0 +1,507 @@
+import QtQuick
+import QtQuick.Window
+import Kuva
+
+// Shows one image with zoom and pan.
+//
+// The view is described by an anchor: image point (ax, ay) sits at view point
+// (px, py) at zoom `zoom`. Zooming changes only `zoom`, so the point under the
+// cursor stays put even while the zoom animates. The image is kept inside the
+// view (or centred when smaller) when the position is drawn, not stored.
+Item {
+    id: view
+    clip: true
+
+    // "fit" shrinks large images to fit, "fill" covers the view, "free" is user zoom.
+    property string mode: "fit"
+    property real zoom: 1
+    property real targetZoom: 1
+    property real ax: 0
+    property real ay: 0
+    property real px: 0
+    property real py: 0
+    property bool animateZoom: false
+    property bool animateAnchor: false
+    property bool hideCursor: false
+    // What shows through transparent pixels: "checker", "dark" or "light".
+    property string backdrop: "checker"
+    // Largest texture side we hand to the GPU; bigger images are scaled down to fit.
+    readonly property int maxTexture: 16384
+
+    Behavior on zoom {
+        enabled: view.animateZoom
+        NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic }
+    }
+    Behavior on ax { enabled: view.animateAnchor; NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
+    Behavior on ay { enabled: view.animateAnchor; NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
+    Behavior on px { enabled: view.animateAnchor; NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
+    Behavior on py { enabled: view.animateAnchor; NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
+
+    property Item current: layerA
+    property Item pendingLayer: null
+
+    readonly property real imgW: current.naturalW
+    readonly property real imgH: current.naturalH
+    readonly property bool hasImage: current.ready && imgW > 0
+    readonly property bool failed: current.failed
+    readonly property bool loading: pendingLayer !== null
+
+    // Fit never enlarges photos, but vector images are scaled up to fill the view.
+    readonly property real fitZoom: imgW > 0 ? Math.min(current.vector ? 1e6 : 1, width / imgW, height / imgH) : 1
+    readonly property real fillZoom: imgW > 0 ? Math.max(width / imgW, height / imgH) : 1
+    readonly property real minZoom: Math.min(fitZoom, 0.1)
+    readonly property real maxZoom: current.vector ? 400 : 40
+
+    readonly property real contentW: imgW * zoom
+    readonly property real contentH: imgH * zoom
+    readonly property real contentX: contentW <= width ? (width - contentW) / 2
+                                                       : clamp(px - ax * zoom, width - contentW, 0)
+    readonly property real contentY: contentH <= height ? (height - contentH) / 2
+                                                        : clamp(py - ay * zoom, height - contentH, 0)
+    readonly property bool pannable: contentW > width + 0.5 || contentH > height + 0.5
+
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
+    function modeZoom() { return mode === "fill" ? fillZoom : fitZoom }
+
+    // Pin the image point under `p` to `p`, without moving anything.
+    function grab(p) {
+        animateAnchor = false
+        const z = zoom
+        ax = (p.x - contentX) / z
+        ay = (p.y - contentY) / z
+        px = p.x
+        py = p.y
+    }
+
+    function zoomAt(p, z, animate) {
+        z = clamp(z, minZoom, maxZoom)
+        grab(p)
+        mode = "free"
+        animateZoom = animate
+        targetZoom = z
+        zoom = z
+    }
+
+    function zoomBy(factor, animate) {
+        zoomAt(Qt.point(width / 2, height / 2), targetZoom * factor, animate)
+    }
+
+    function actualSize() {
+        zoomAt(Qt.point(width / 2, height / 2), 1, true)
+    }
+
+    function setMode(m, animate) {
+        if (!hasImage) { mode = m; return }
+        grab(Qt.point(width / 2, height / 2))
+        mode = m
+        const z = modeZoom()
+        animateAnchor = animate
+        animateZoom = animate
+        ax = imgW / 2
+        ay = imgH / 2
+        targetZoom = z
+        zoom = z
+    }
+
+    // Snap to the current mode with no animation (new image, resized window).
+    function resetToMode() {
+        animateZoom = false
+        animateAnchor = false
+        ax = imgW / 2
+        ay = imgH / 2
+        px = width / 2
+        py = height / 2
+        const z = mode === "free" ? fitZoom : modeZoom()
+        if (mode === "free")
+            mode = "fit"
+        targetZoom = z
+        zoom = z
+    }
+
+    onWidthChanged: if (mode !== "free" && hasImage) resetToMode()
+    onHeightChanged: if (mode !== "free" && hasImage) resetToMode()
+
+    // ---- Loading and switching images ----
+
+    property url shownUrl
+
+    // direction: 1 = came from "next", -1 = "previous", 0 = opened
+    function show(url, animated, direction, info) {
+        if (url.toString() === "") {
+            shownUrl = url
+            pendingLayer = null
+            layerA.clear(); layerB.clear()
+            return
+        }
+        if (url.toString() === shownUrl.toString() && !pendingLayer)
+            return
+        shownUrl = url
+        const back = current === layerA ? layerB : layerA
+        back.prepare(url, animated, direction, info || {})
+        pendingLayer = back
+        tryShow()
+    }
+
+    function tryShow() {
+        const next = pendingLayer
+        if (!next || !(next.ready || next.failed))
+            return
+        pendingLayer = null
+        const old = current
+        current = next
+        resetToMode()
+        next.enter()
+        if (old !== next)
+            old.leave(next.direction)
+    }
+
+    // One of the two sharp vector renders inside a Layer (inline components can't nest).
+    component SharpImage: Image {
+        property int slot
+        property Item owner
+        anchors.fill: parent
+        asynchronous: true
+        cache: false
+        smooth: true
+        visible: owner.front === slot && status === Image.Ready && owner.want.width > 0
+        function check() {
+            if (status === Image.Ready && sourceSize.width === owner.want.width
+                    && sourceSize.height === owner.want.height)
+                owner.front = slot
+        }
+        onStatusChanged: check()
+    }
+
+    component Layer: Item {
+        id: layer
+        property url source
+        property bool animated: false
+        property int direction: 0
+        property real shift: 0
+        property var info: ({})
+
+        readonly property bool isFront: view.current === layer
+        readonly property bool vector: info.vector === true
+        readonly property bool alpha: info.alpha === true
+        // Size from the file header (EXIF rotation applied); the decoded size may be smaller.
+        readonly property real naturalW: info.width > 0 ? info.width : animated ? anim.implicitWidth : still.implicitWidth
+        readonly property real naturalH: info.height > 0 ? info.height : animated ? anim.implicitHeight : still.implicitHeight
+        readonly property bool oversized: !vector && Math.max(info.width || 0, info.height || 0) > view.maxTexture
+        readonly property int status: animated ? anim.status : still.status
+        readonly property bool ready: source.toString() !== "" && status === Image.Ready
+        readonly property bool failed: source.toString() !== "" && status === Image.Error
+
+        visible: opacity > 0
+        opacity: 0
+        transform: Translate { x: layer.shift }
+
+        // React to ready/failed (not status) so they are up to date when tryShow reads them.
+        onReadyChanged: if (view.pendingLayer === layer) view.tryShow()
+        onFailedChanged: if (view.pendingLayer === layer) view.tryShow()
+
+        function prepare(url, isAnimated, dir, imageInfo) {
+            leaveAnim.stop()
+            enterAnim.stop()
+            opacity = 0
+            direction = dir
+            sharp.reset()
+            info = imageInfo
+            animated = isAnimated
+            source = url
+        }
+        function clear() {
+            leaveAnim.stop(); enterAnim.stop()
+            opacity = 0
+            sharp.reset()
+            source = ""
+        }
+        function enter() {
+            leaveAnim.stop()
+            x = Qt.binding(() => view.contentX)
+            y = Qt.binding(() => view.contentY)
+            width = Qt.binding(() => view.contentW)
+            height = Qt.binding(() => view.contentH)
+            enterAnim.from = direction * 56
+            enterAnim.restart()
+        }
+        function leave(dir) {
+            // Freeze where it is while it fades away.
+            x = x; y = y; width = width; height = height
+            leaveAnim.to = -dir * 56
+            leaveAnim.restart()
+        }
+
+        ParallelAnimation {
+            id: enterAnim
+            property real from: 0
+            NumberAnimation { target: layer; property: "opacity"; from: 0; to: 1; duration: Theme.fast + 50; easing.type: Easing.OutCubic }
+            NumberAnimation { target: layer; property: "shift"; from: enterAnim.from; to: 0; duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault }
+            NumberAnimation { target: layer; property: "scale"; from: enterAnim.from === 0 ? 0.96 : 1; to: 1; duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault }
+        }
+        ParallelAnimation {
+            id: leaveAnim
+            property real to: 0
+            NumberAnimation { target: layer; property: "opacity"; to: 0; duration: Theme.fast + 50; easing.type: Easing.OutCubic }
+            NumberAnimation { target: layer; property: "shift"; from: 0; to: leaveAnim.to; duration: Theme.medium; easing.type: Easing.OutCubic }
+            onFinished: if (!layer.isFront && view.pendingLayer !== layer) { sharp.reset(); layer.source = "" }
+        }
+
+        // Shows through transparent pixels. Tiles stay screen-sized at any zoom.
+        Item {
+            anchors.fill: parent
+            visible: layer.alpha && layer.ready
+            Image {
+                anchors.fill: parent
+                visible: view.backdrop === "checker"
+                source: "checker.png"
+                fillMode: Image.Tile
+                smooth: false
+            }
+            Rectangle {
+                anchors.fill: parent
+                visible: view.backdrop === "light"
+                color: "#e6e9f5"
+            }
+        }
+
+        Image {
+            id: still
+            anchors.fill: parent
+            source: layer.animated ? "" : layer.source
+            asynchronous: true
+            autoTransform: true
+            cache: true
+            smooth: view.zoom < 3
+            mipmap: true // constant: changing it makes Qt reload the image
+            // Hidden under a sharp vector render, or its blocky edges show through.
+            opacity: sharp.shown ? 0 : 1
+        }
+        // Huge images are decoded at most maxTexture pixels on a side, or the GPU can't hold them.
+        Binding {
+            target: still
+            property: "sourceSize"
+            when: layer.oversized
+            value: {
+                const f = view.maxTexture / Math.max(layer.info.width, layer.info.height)
+                return Qt.size(Math.floor(layer.info.width * f), Math.floor(layer.info.height * f))
+            }
+            restoreMode: Binding.RestoreBindingOrValue
+        }
+
+        // Vector images: a second copy rendered at the size on screen, so zooming stays sharp.
+        // Two images take turns, so the sharp one only changes once the next size is ready.
+        Item {
+            id: sharp
+            anchors.fill: parent
+            property int front: 0
+            property size want: Qt.size(0, 0)
+            readonly property bool shown: want.width > 0 && (sharpA.visible || sharpB.visible)
+            readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
+
+            function reset() {
+                settle.stop()
+                want = Qt.size(0, 0)
+                sharpA.source = ""; sharpB.source = ""
+            }
+            function request() {
+                if (!layer.vector || !layer.isFront || !layer.ready)
+                    return
+                // Render what's visible on screen at device pixels, up to the texture limit.
+                const w = view.contentW * dpr, h = view.contentH * dpr
+                const base = Math.max(layer.naturalW, layer.naturalH)
+                if (Math.max(w, h) <= base * 1.02) { want = Qt.size(0, 0); return }
+                const f = Math.min(1, 8192 / Math.max(w, h))
+                const size = Qt.size(Math.round(w * f), Math.round(h * f))
+                if (size.width === want.width && size.height === want.height)
+                    return
+                want = size
+                const back = front === 0 ? sharpB : sharpA
+                back.sourceSize = size
+                back.source = layer.source
+                back.check() // same request as before: already loaded
+            }
+            Timer {
+                id: settle
+                interval: 140
+                onTriggered: sharp.request()
+            }
+            Connections {
+                target: view
+                enabled: layer.vector && layer.isFront
+                function onContentWChanged() { settle.restart() }
+            }
+            Connections {
+                target: layer
+                function onReadyChanged() { if (layer.ready && layer.vector) settle.restart() }
+                function onIsFrontChanged() { if (layer.isFront && layer.vector) settle.restart() }
+            }
+
+            SharpImage { id: sharpA; slot: 0; owner: sharp }
+            SharpImage { id: sharpB; slot: 1; owner: sharp }
+        }
+        AnimatedImage {
+            id: anim
+            anchors.fill: parent
+            source: layer.animated ? layer.source : ""
+            autoTransform: true
+            cache: false
+            playing: layer.visible
+            smooth: view.zoom < 3
+        }
+    }
+
+    Layer { id: layerA }
+    Layer { id: layerB }
+
+    // ---- Input ----
+
+    PinchArea {
+        anchors.fill: parent
+        property real last: 1
+        onPinchStarted: last = 1
+        onPinchUpdated: (pinch) => {
+            const f = pinch.scale / last
+            last = pinch.scale
+            view.zoomAt(pinch.center, view.zoom * f, false)
+        }
+
+        MouseArea {
+            id: mouse
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton
+            hoverEnabled: true
+            cursorShape: view.hideCursor ? Qt.BlankCursor
+                       : !view.pannable ? Qt.ArrowCursor
+                       : pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+
+            property real lastX: 0
+            property real lastY: 0
+            property real lastT: 0
+            property real vx: 0
+            property real vy: 0
+
+            onPressed: (m) => {
+                flingX.stop(); flingY.stop()
+                view.grab(Qt.point(m.x, m.y))
+                lastX = m.x; lastY = m.y; lastT = Date.now(); vx = 0; vy = 0
+            }
+            onPositionChanged: (m) => {
+                if (!pressed || !view.pannable)
+                    return
+                view.px = m.x
+                view.py = m.y
+                // Keep the anchor on what's drawn so dragging back never has a dead zone.
+                view.px = view.contentX + view.ax * view.zoom
+                view.py = view.contentY + view.ay * view.zoom
+                const now = Date.now(), dt = Math.max(1, now - lastT)
+                vx = 0.6 * vx + 0.4 * (m.x - lastX) / dt
+                vy = 0.6 * vy + 0.4 * (m.y - lastY) / dt
+                lastX = m.x; lastY = m.y; lastT = now
+            }
+            onReleased: {
+                if (!view.pannable || Date.now() - lastT > 80)
+                    return
+                const speed = Math.hypot(vx, vy)
+                if (speed < 0.3)
+                    return
+                flingX.to = view.px + vx * 220
+                flingY.to = view.py + vy * 220
+                flingX.restart(); flingY.restart()
+            }
+            onDoubleClicked: (m) => {
+                if (view.mode !== "fit" || view.targetZoom !== view.fitZoom)
+                    view.setMode("fit", true)
+                else
+                    view.zoomAt(Qt.point(m.x, m.y), view.fitZoom < 1 ? 1 : 2, true)
+            }
+            onWheel: (w) => {
+                const d = w.angleDelta.y !== 0 ? w.angleDelta.y : w.angleDelta.x
+                if (d === 0)
+                    return
+                // One notch (120) zooms by 25%; touchpads send smaller steps.
+                const f = Math.pow(1.25, d / 120)
+                view.zoomAt(Qt.point(w.x, w.y), view.targetZoom * f, Math.abs(d) >= 120)
+            }
+        }
+    }
+
+    NumberAnimation {
+        id: flingX
+        target: view; property: "px"; duration: 450; easing.type: Easing.OutCubic
+        onStopped: view.px = view.contentX + view.ax * view.zoom
+    }
+    NumberAnimation {
+        id: flingY
+        target: view; property: "py"; duration: 450; easing.type: Easing.OutCubic
+        onStopped: view.py = view.contentY + view.ay * view.zoom
+    }
+
+    // ---- States ----
+
+    // Loading indicator: a cookie shape morphing into a clover while it spins.
+    ExpressiveShape {
+        id: spinner
+        anchors.centerIn: parent
+        width: 56; height: 56
+        color: Theme.primary
+        lobesA: 8; depthA: 0.09
+        lobesB: 4; depthB: 0.16
+        property bool want: false
+        opacity: want ? 1 : 0
+        scale: want ? 1 : 0.6
+        visible: opacity > 0
+        Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+        Behavior on scale { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+
+        SequentialAnimation on morph {
+            running: spinner.visible
+            loops: Animation.Infinite
+            NumberAnimation { to: 1; duration: 650; easing.type: Easing.InOutCubic }
+            NumberAnimation { to: 0; duration: 650; easing.type: Easing.InOutCubic }
+        }
+        NumberAnimation on spin {
+            running: spinner.visible
+            loops: Animation.Infinite
+            from: 0; to: 360; duration: 1600
+        }
+        Timer {
+            interval: 220
+            running: view.loading
+            onTriggered: spinner.want = true
+        }
+        Connections {
+            target: view
+            function onLoadingChanged() { if (!view.loading) spinner.want = false }
+        }
+    }
+
+    Column {
+        anchors.centerIn: parent
+        spacing: 12
+        visible: view.failed && !view.loading
+        Icon {
+            anchors.horizontalCenter: parent.horizontalCenter
+            path: Icons.broken
+            size: 48
+            color: Theme.textFaint
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Can't open this image")
+            color: Theme.textDim
+            font.family: Theme.font
+            font.pixelSize: Theme.textTitle
+        }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(implicitWidth, view.width - 120)
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.Wrap
+            visible: text !== ""
+            text: view.failed ? ImageList.errorFor(view.current.source) : ""
+            color: Theme.textMuted
+            font.family: Theme.font
+            font.pixelSize: Theme.textBody
+        }
+    }
+}

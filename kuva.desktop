@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kuva
+GenericName=Image Viewer
+Comment=View images
+Exec=kuva %f
+Icon=image-viewer
+Terminal=false
+Categories=Graphics;Viewer;Qt;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;image/svg+xml;image/svg+xml-compressed;image/tiff;image/x-tga;image/x-portable-pixmap;image/x-portable-graymap;image/x-portable-bitmap;image/x-xbitmap;image/x-xpixmap;image/vnd.microsoft.icon;image/avif;image/heic;image/heif;image/jxl;image/x-icns;
+StartupWMClass=kuva

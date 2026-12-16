@@ -1,0 +1,48 @@
+#include <QGuiApplication>
+#include <QImageReader>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickWindow>
+#include <QTimer>
+
+#include "imagelist.h"
+
+int main(int argc, char *argv[])
+{
+    QGuiApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("kuva"));
+    app.setApplicationDisplayName(QStringLiteral("Kuva"));
+    app.setDesktopFileName(QStringLiteral("kuva"));
+    app.setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
+
+    // Qt refuses images over 256 MB decoded by default; big panoramas need more.
+    QImageReader::setAllocationLimit(2048);
+
+    QQmlApplicationEngine engine;
+    QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
+                     [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
+    engine.addImportPath(QStringLiteral("qrc:/"));
+    engine.load(QUrl(QStringLiteral("qrc:/Kuva/Main.qml")));
+
+    const QStringList args = app.arguments().mid(1);
+    if (!args.isEmpty()) {
+        const int typeId = qmlTypeId("Kuva", 1, 0, "ImageList");
+        auto *list = engine.singletonInstance<ImageList *>(typeId);
+        if (list)
+            list->open(args.first());
+    }
+
+    // For testing: KUVA_SNAPSHOT=/path.png [KUVA_SNAPSHOT_DELAY=ms] saves the window and quits.
+    const QString snap = qEnvironmentVariable("KUVA_SNAPSHOT");
+    if (!snap.isEmpty() && !engine.rootObjects().isEmpty()) {
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        const int delay = qEnvironmentVariableIntValue("KUVA_SNAPSHOT_DELAY");
+        QTimer::singleShot(delay > 0 ? delay : 1500, &app, [win, snap] {
+            if (win)
+                win->grabWindow().save(snap);
+            QCoreApplication::quit();
+        });
+    }
+
+    return app.exec();
+}

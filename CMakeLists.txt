@@ -1,0 +1,51 @@
+cmake_minimum_required(VERSION 3.21)
+project(kuva VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Qml Quick)
+qt_standard_project_setup()
+
+qt_add_executable(kuva
+    src/main.cpp
+    src/imagelist.h src/imagelist.cpp
+    src/settings.h
+)
+
+set(KUVA_QML
+    qml/Main.qml
+    qml/Theme.qml
+    qml/Icons.qml
+    qml/Icon.qml
+    qml/IconButton.qml
+    qml/Pill.qml
+    qml/Tooltip.qml
+    qml/ExpressiveShape.qml
+    qml/Viewer.qml
+    qml/EmptyState.qml
+)
+set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+# Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.
+foreach(f ${KUVA_QML})
+    get_filename_component(name ${f} NAME)
+    set_source_files_properties(${f} PROPERTIES QT_RESOURCE_ALIAS ${name})
+endforeach()
+set_source_files_properties(qml/checker.png PROPERTIES QT_RESOURCE_ALIAS checker.png)
+
+qt_add_qml_module(kuva
+    URI Kuva
+    VERSION 1.0
+    RESOURCE_PREFIX /
+    QML_FILES ${KUVA_QML}
+    RESOURCES qml/checker.png
+)
+
+target_include_directories(kuva PRIVATE src)
+target_compile_definitions(kuva PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
+
+target_link_libraries(kuva PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick)
+
+include(GNUInstallDirs)
+install(TARGETS kuva RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES kuva.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
