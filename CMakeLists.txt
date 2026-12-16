@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.9.0 LANGUAGES CXX)
+project(kuva VERSION 0.11.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -15,6 +15,8 @@ qt_add_executable(kuva
     src/exif.h src/exif.cpp
     src/editor.h src/editor.cpp
     src/adjust.h src/adjust.cpp
+    src/markup.h src/markup.cpp
+    src/ocr.h src/ocr.cpp
     src/actions.h src/actions.cpp
     src/colorscheme.h src/colorscheme.cpp
     src/bigimages.h src/bigimages.cpp
@@ -46,6 +48,8 @@ set(KUVA_QML
     qml/Slider.qml
     qml/ExportPage.qml
     qml/AdjustPane.qml
+    qml/MarkupOverlay.qml
+    qml/TextOverlay.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.
@@ -67,11 +71,11 @@ qt_add_qml_module(kuva
 target_include_directories(kuva PRIVATE src)
 target_compile_definitions(kuva PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
 
-# The live preview shader for colour adjustments (qrc:/Kuva/adjust.frag.qsb).
+# Shaders: colour adjustments and blur markup (qrc:/Kuva/*.frag.qsb).
 qt_add_shaders(kuva "kuva_shaders"
     PREFIX "/Kuva"
     BASE shaders
-    FILES shaders/adjust.frag
+    FILES shaders/adjust.frag shaders/blur.frag
 )
 
 target_link_libraries(kuva PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick)

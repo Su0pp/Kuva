@@ -5,6 +5,7 @@
 
 #include "adjust.h"
 #include "exif.h"
+#include "markup.h"
 
 #include <QBuffer>
 #include <QClipboard>
@@ -94,7 +95,8 @@ QByteArray withSegments(const QByteArray &encoded, const QByteArray &segments)
     return QByteArray("\xFF\xD8", 2) + segments + encoded.mid(rest);
 }
 
-QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF &crop, QString *error)
+QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF &crop,
+                  const QVariantList &marks, QString *error)
 {
     // Same order as the viewer: mirror in the image's own axes, then rotate, then crop.
     if (flipH || flipV) {
@@ -111,6 +113,7 @@ QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF
     const int rot = ((rotation % 360) + 360) % 360;
     if (rot)
         img = img.transformed(QTransform().rotate(rot));
+    Markup::redact(img, marks);
     if (!crop.isEmpty()) {
         const QRect r = crop.toAlignedRect().intersected(img.rect());
         if (r.isEmpty()) {
@@ -194,6 +197,7 @@ struct Editor::Job
     bool flipH = false, flipV = false;
     QRectF crop;
     Adjustments adjust;
+    QVariantList marks;
     bool replace = false;
     QByteArray format;      // empty: from the target's extension
     int longest = 0;        // 0: original size
@@ -203,7 +207,7 @@ struct Editor::Job
 };
 
 void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, const QRectF &crop,
-                  const QVariantMap &adjust, bool replace)
+                  const QVariantMap &adjust, const QVariantList &marks, bool replace)
 {
     Job job;
     job.path = path;
@@ -212,9 +216,10 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
     job.flipV = flipV;
     job.crop = crop;
     job.adjust = Adjustments::fromMap(adjust);
+    job.marks = marks;
     job.replace = replace;
     job.quality = m_quality;
-    job.lossless = crop.isEmpty() && job.adjust.isIdentity() && isLosslessJpeg(path);
+    job.lossless = crop.isEmpty() && job.adjust.isIdentity() && marks.isEmpty() && isLosslessJpeg(path);
     job.target = replace ? path : (job.lossless ? uniqueCopyPath(path, QFileInfo(path).suffix()) : copyPath(path));
     start(job, 0);
 }
@@ -245,6 +250,7 @@ void Editor::exportImage(const QVariantMap &o)
     job.flipV = o.value(QStringLiteral("flipV")).toBool();
     job.crop = o.value(QStringLiteral("crop")).toRectF();
     job.adjust = Adjustments::fromMap(o.value(QStringLiteral("adjust")).toMap());
+    job.marks = o.value(QStringLiteral("marks")).toList();
     job.replace = job.target == job.path;
     start(job, 2);
 }
@@ -281,9 +287,10 @@ void Editor::start(const Job &job, int kind)
                 reader.setAutoTransform(true);
                 QImage img = reader.read();
                 if (img.isNull()) { error = reader.errorString(); break; }
-                img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, &error);
+                img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, job.marks, &error);
                 if (img.isNull()) break;
                 img = applyAdjustments(img, job.adjust);
+                Markup::annotate(img, job.marks, job.crop.isEmpty() ? QPointF() : QPointF(job.crop.toAlignedRect().topLeft()));
                 if (job.longest > 0 && std::max(img.width(), img.height()) > job.longest)
                     img = img.scaled(job.longest, job.longest, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 

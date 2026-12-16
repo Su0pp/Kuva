@@ -92,7 +92,8 @@ Window {
     readonly property bool settingsOpen: settingsPage.open
     readonly property bool exportOpen: exportPage.open
     // A dialog-like page is open: most shortcuts pause.
-    readonly property bool overlayOpen: settingsPage.open || exportPage.open
+    // Pages over the window, or text being typed for markup: single-key shortcuts are off.
+    readonly property bool overlayOpen: settingsPage.open || exportPage.open || markup.typing
     function openSettings() { menu.close(); settingsPage.show() }
 
     Binding { target: ColorScheme; property: "mode"; value: win.colorMode }
@@ -127,6 +128,7 @@ Window {
         case "rotateLeft": quickRotate(-90); break
         case "export": openExport(); break
         case "trash": trashCurrent(); break
+        case "copyText": startReading(); break
         }
     }
     function setWallpaper(monitor) {
@@ -356,7 +358,7 @@ Window {
     readonly property bool canEdit: viewer.hasImage && !ImageList.currentAnimated && ImageList.currentInfo.vector !== true
     readonly property bool dirty: {
         const e = viewer.edit
-        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || e.crop !== null || !!e.adj
+        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || e.crop !== null || !!e.adj || (!!e.marks && e.marks.length > 0)
     }
     // The current edit with some fields changed.
     function editWith(changes) { return Object.assign({}, viewer.edit, changes) }
@@ -369,6 +371,7 @@ Window {
     function startEdit() {
         if (gridOpen || slideshow)
             return
+        if (reading) endReading()
         if (!canEdit) {
             toast.show(ImageList.currentAnimated ? qsTr("Animated images can't be edited")
                      : ImageList.currentInfo.vector ? qsTr("Vector images can't be edited") : qsTr("Nothing to edit"))
@@ -387,6 +390,7 @@ Window {
             viewer.setEdit(viewer.noEdit)
             viewer.setMode("fit", true)
         }
+        if (marking) endMarkup()
         editing = false
         adjustOpen = false
         history = []
@@ -403,6 +407,7 @@ Window {
     function toggleAdjust() {
         if (!editing || viewer.cropping)
             return
+        if (marking) endMarkup()
         adjustOpen = !adjustOpen
     }
     function setAdjust(key, value) {
@@ -451,7 +456,9 @@ Window {
             c = d > 0 ? { x: H - c.y - c.height, y: c.x, width: c.height, height: c.width }
                       : { x: c.y, y: W - c.x - c.width, width: c.height, height: c.width }
         }
-        pushEdit(editWith({ rot: e.rot + d, crop: c }))
+        const W = viewer.fullW, H = viewer.fullH
+        pushEdit(editWith({ rot: e.rot + d, crop: c,
+                            marks: mapMarks(e.marks, d > 0 ? (x, y) => [H - y, x] : (x, y) => [y, W - x]) }))
     }
     // Flips as seen on screen. The image is mirrored in its own axes before rotating,
     // so a quarter-turned image flips "the other" axis.
@@ -464,13 +471,144 @@ Window {
         if (c)
             c = horizontal ? { x: viewer.fullW - c.x - c.width, y: c.y, width: c.width, height: c.height }
                            : { x: c.x, y: viewer.fullH - c.y - c.height, width: c.width, height: c.height }
-        pushEdit(editWith({ fh: fh, fv: fv, crop: c }))
+        const W = viewer.fullW, H = viewer.fullH
+        pushEdit(editWith({ fh: fh, fv: fv, crop: c,
+                            marks: mapMarks(e.marks, horizontal ? (x, y) => [W - x, y] : (x, y) => [x, H - y]) }))
     }
+    // Moves markup along with a rotation or flip; `f` maps a point to its new place.
+    function mapMarks(marks, f) {
+        if (!marks)
+            return marks
+        return marks.map(m => {
+            const n = Object.assign({}, m)
+            if (m.type === "pen") {
+                n.points = []
+                for (let i = 0; i < m.points.length; i += 2)
+                    n.points.push(...f(m.points[i], m.points[i + 1]))
+            } else if (m.type === "arrow") {
+                [n.x1, n.y1] = f(m.x1, m.y1)
+                ;[n.x2, n.y2] = f(m.x2, m.y2)
+            } else if (m.type === "text") {
+                [n.x, n.y] = f(m.x, m.y)
+            } else {
+                const a = f(m.x, m.y), b = f(m.x + m.w, m.y + m.h)
+                n.x = Math.min(a[0], b[0]); n.y = Math.min(a[1], b[1])
+                n.w = Math.abs(b[0] - a[0]); n.h = Math.abs(b[1] - a[1])
+            }
+            return n
+        })
+    }
+
+    // ---- Copy text (OCR with tesseract) ----
+    property bool reading: false
+    property string ocrPath: ""
+    property string ocrKey: ""
+    property var ocrWords: []
+    // tesseract language codes; English plus the system language if it's installed.
+    function defaultOcrLangs() {
+        const sys = { fi: "fin", sv: "swe", de: "deu", fr: "fra", es: "spa", it: "ita", nl: "nld", pl: "pol",
+                      pt: "por", ru: "rus", uk: "ukr", cs: "ces", et: "est", da: "dan", nb: "nor", no: "nor",
+                      tr: "tur", ja: "jpn", ko: "kor", zh: "chi_sim", hu: "hun", el: "ell" }[Qt.locale().name.split("_")[0]]
+        const list = ["eng"]
+        if (sys && Ocr.languages.indexOf(sys) >= 0) list.push(sys)
+        return list
+    }
+    property var ocrLangs: {
+        const saved = String(Settings.value("ocr/languages", ""))
+        return saved !== "" ? saved.split("+") : defaultOcrLangs()
+    }
+    onOcrLangsChanged: Settings.setValue("ocr/languages", ocrLangs.join("+"))
+    function toggleOcrLang(code) {
+        const i = ocrLangs.indexOf(code)
+        if (i >= 0 && ocrLangs.length > 1)
+            ocrLangs = ocrLangs.filter(c => c !== code)
+        else if (i < 0)
+            ocrLangs = ocrLangs.concat([code])
+    }
+    function startReading() {
+        if (!haveImage || gridOpen || slideshow || comparing || editing)
+            return
+        if (!Ocr.available) {
+            toast.show(qsTr("Copying text needs tesseract (and a language pack, e.g. tesseract-data-eng)"))
+            return
+        }
+        reading = true
+        const key = ImageList.currentPath + "|" + ocrLangs.join("+") + "|" + ImageList.currentInfo.bytes + "|" + ImageList.revision
+        if (key === ocrKey)
+            return
+        ocrWords = []
+        ocrKey = ""
+        Ocr.recognize(ImageList.currentPath, ocrLangs)
+        ocrKey = key
+    }
+    function endReading() {
+        if (Ocr.busy) {
+            Ocr.cancel()
+            ocrKey = ""
+        }
+        reading = false
+        textLayer.clearSelection()
+        root.forceActiveFocus()
+    }
+    function copyRead() {
+        const words = textLayer.hasSelection ? textLayer.selectedWords() : ocrWords
+        if (words.length === 0)
+            return
+        Editor.copyText(Ocr.join(words))
+        toast.show(words.length === 1 ? qsTr("Copied 1 word") : qsTr("Copied %1 words").arg(words.length))
+    }
+    Connections {
+        target: Ocr
+        function onFinished(path, words) {
+            if (path !== ImageList.currentPath)
+                return
+            win.ocrWords = words
+            if (words.length === 0 && win.reading)
+                toast.show(qsTr("No text found"))
+        }
+        function onFailed(path, message) {
+            win.ocrKey = ""
+            if (path !== ImageList.currentPath)
+                return
+            win.reading = false
+            toast.show(qsTr("Couldn't read the text: %1").arg(message))
+        }
+    }
+    onSlideshowChanged: if (slideshow && reading) endReading()
+    onComparingChanged: if (comparing && reading) endReading()
+    onGridOpenChanged: if (gridOpen && reading) endReading()
+
+    // ---- Markup ----
+    property bool marking: false
+    property string markTool: String(Settings.value("markup/tool", "pen"))
+    property string markColor: String(Settings.value("markup/color", "#f7768e"))
+    property int markSize: Number(Settings.value("markup/size", 1))
+    onMarkToolChanged: Settings.setValue("markup/tool", markTool)
+    onMarkColorChanged: Settings.setValue("markup/color", markColor)
+    onMarkSizeChanged: Settings.setValue("markup/size", markSize)
+    function startMarkup() {
+        if (!editing || viewer.cropping)
+            return
+        adjustOpen = false
+        marking = true
+    }
+    function endMarkup() {
+        markup.commitText()
+        marking = false
+    }
+    function addMark(m) {
+        history = history.concat([viewer.edit])
+        confirmReplace = false
+        viewer.setEdit(editWith({ marks: (viewer.edit.marks || []).concat([m]) }))
+    }
+    readonly property var markColors: ["#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#7dcfff", "#7aa2f7", "#bb9af7", "#ffffff", "#1a1b26"]
+
     function startCrop() {
         if (!editing || viewer.cropping)
             return
         viewer.cropping = true
         adjustOpen = false
+        if (marking) endMarkup()
         cropPortrait = viewer.fullH > viewer.fullW
         cropAspectId = 0
         cropper.aspect = 0
@@ -515,7 +653,7 @@ Window {
         const e = viewer.edit
         const c = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
         savingReplace = replace
-        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, c, e.adj || {}, replace)
+        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, c, e.adj || {}, e.marks || [], replace)
     }
     property bool savingReplace: false
     Timer { id: replaceTimer; interval: 3500; onTriggered: win.confirmReplace = false }
@@ -540,6 +678,7 @@ Window {
             // The edited view stays on the outgoing image while the saved file fades in.
             win.editing = false
             win.adjustOpen = false
+            win.marking = false
             win.history = []
             const lossless = message === "lossless"
             if (win.savingReplace) {
@@ -557,6 +696,8 @@ Window {
     Connections {
         target: ImageList
         function onCurrentChanged() {
+            if (win.reading)
+                win.endReading()
             if (win.editing) {
                 if (win.dirty && ImageList.currentUrl.toString() !== viewer.shownUrl.toString())
                     toast.show(qsTr("Unsaved edits discarded"))
@@ -761,6 +902,28 @@ Window {
             Behavior on opacity { NumberAnimation { duration: Theme.medium } }
         }
 
+        MarkupOverlay {
+            id: markup
+            anchors.fill: viewer
+            view: viewer
+            visible: win.editing
+            active: win.marking
+            tool: win.markTool
+            color: win.markColor
+            sizeId: win.markSize
+            onAdded: (m) => win.addMark(m)
+            onTypingFinished: root.forceActiveFocus()
+        }
+
+        TextOverlay {
+            id: textLayer
+            anchors.fill: viewer
+            view: viewer
+            active: win.reading
+            busy: Ocr.busy
+            words: win.ocrWords
+        }
+
         EmptyState {
             anchors.fill: parent
             visible: !win.haveImage
@@ -872,7 +1035,7 @@ Window {
         Pill {
             id: bar
             anchors.horizontalCenter: parent.horizontalCenter
-            readonly property bool shown: win.chromeShown && win.haveImage && !win.editing && !win.slideshow && !win.comparing
+            readonly property bool shown: win.chromeShown && win.haveImage && !win.editing && !win.slideshow && !win.comparing && !win.reading
             y: shown ? parent.height - height - Theme.edge : parent.height + 8
             opacity: shown ? 1 : 0
             padding: 6
@@ -968,6 +1131,7 @@ Window {
                 onClicked: win.paneWanted = !win.paneWanted
             }
             IconButton { icon: Icons.edit; tip: qsTr("Edit (E)"); enabled: win.canEdit; onClicked: win.startEdit() }
+            IconButton { icon: Icons.text_scan; tip: qsTr("Copy text (O)"); onClicked: win.startReading() }
 
             Item { width: 6; height: 1 }
             Divider {}
@@ -987,6 +1151,57 @@ Window {
             }
         }
 
+        // ---- Copy-text toolbar (replaces the toolbar while reading) ----
+        Pill {
+            id: textBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: win.reading ? parent.height - height - Theme.edge : parent.height + 8
+            opacity: win.reading ? 1 : 0
+            visible: opacity > 0
+            padding: 6
+            spacing: 2
+            Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+
+            IconButton { icon: Icons.close; tip: qsTr("Done (Esc)"); onClicked: win.endReading() }
+            Item { width: 4; height: 1 }
+            Icon {
+                anchors.verticalCenter: parent.verticalCenter
+                path: Icons.text_scan
+                size: 20
+                color: Ocr.busy ? Theme.blue : Theme.textDim
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                leftPadding: 8
+                rightPadding: 12
+                text: Ocr.busy ? qsTr("Reading text…")
+                    : win.ocrWords.length === 0 ? qsTr("No text found")
+                    : textLayer.hasSelection ? qsTr("%1 of %2 words").arg(textLayer.selCount).arg(win.ocrWords.length)
+                    : win.ocrWords.length === 1 ? qsTr("1 word") : qsTr("%1 words").arg(win.ocrWords.length)
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: Theme.textBody
+            }
+            Divider { visible: !Ocr.busy && win.ocrWords.length > 0 }
+            Item { width: 6; height: 1; visible: !Ocr.busy && win.ocrWords.length > 0 }
+            TextButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !Ocr.busy && win.ocrWords.length > 0
+                kind: "text"
+                text: textLayer.hasSelection ? qsTr("Clear") : qsTr("Select all")
+                onClicked: textLayer.hasSelection ? textLayer.clearSelection() : textLayer.selectAll()
+            }
+            TextButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !Ocr.busy && win.ocrWords.length > 0
+                icon: Icons.copy
+                text: textLayer.hasSelection ? qsTr("Copy") : qsTr("Copy all")
+                onClicked: win.copyRead()
+            }
+            Item { width: 2; height: 1 }
+        }
+
         // ---- Edit toolbar (replaces the toolbar while editing) ----
         Pill {
             id: editBar
@@ -1002,7 +1217,7 @@ Window {
 
             // Tools
             Row {
-                visible: !win.cropping
+                visible: !win.cropping && !win.marking
                 spacing: 2
                 IconButton { icon: Icons.close; tip: qsTr("Stop editing (Esc)"); onClicked: win.escapeEdit() }
                 Item { width: 6; height: 1 }
@@ -1014,6 +1229,7 @@ Window {
                 IconButton { icon: Icons.flip_v; tip: qsTr("Flip vertically (V)"); onClicked: win.flip(false) }
                 IconButton { icon: Icons.crop; tip: qsTr("Crop (C)"); checked: viewer.edit.crop !== null; onClicked: win.startCrop() }
                 IconButton { icon: Icons.tune; tip: qsTr("Adjust colours (A)"); checked: win.adjustOpen; onClicked: win.toggleAdjust() }
+                IconButton { icon: Icons.markup; tip: qsTr("Markup (M)"); checked: !!viewer.edit.marks; onClicked: win.startMarkup() }
                 Item { width: 6; height: 1 }
                 Divider {}
                 Item { width: 6; height: 1 }
@@ -1041,6 +1257,111 @@ Window {
                     busy: Editor.busy && !win.savingReplace
                     onClicked: win.save(false)
                 }
+                Item { width: 2; height: 1 }
+            }
+
+            // Markup controls
+            Row {
+                visible: win.marking
+                spacing: 2
+                Item { width: 2; height: 1 }
+                Repeater {
+                    model: [{ id: "pen", icon: Icons.markup, tip: qsTr("Pen (1)") },
+                            { id: "arrow", icon: Icons.arrow_tool, tip: qsTr("Arrow (2)") },
+                            { id: "box", icon: Icons.box_tool, tip: qsTr("Box (3)") },
+                            { id: "text", icon: Icons.text_tool, tip: qsTr("Text (4)") },
+                            { id: "blur", icon: Icons.blur_tool, tip: qsTr("Blur (5)") },
+                            { id: "pixelate", icon: Icons.pixelate_tool, tip: qsTr("Pixelate (6)") }]
+                    delegate: IconButton {
+                        required property var modelData
+                        icon: modelData.icon
+                        tip: modelData.tip
+                        checked: win.markTool === modelData.id
+                        onClicked: win.markTool = modelData.id
+                    }
+                }
+                Item { width: 6; height: 1 }
+                Divider {}
+                Item { width: 8; height: 1 }
+                // Colours and sizes (blur and pixelate have neither)
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 4
+                    opacity: markup.redacting ? 0.35 : 1
+                    enabled: !markup.redacting
+                    Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+                    Repeater {
+                        model: win.markColors
+                        delegate: Item {
+                            id: swatch
+                            required property string modelData
+                            readonly property bool chosen: win.markColor === modelData
+                            width: 28; height: 28
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: swatch.chosen ? 28 : 0; height: width
+                                radius: width / 2
+                                color: "transparent"
+                                border.color: Theme.text
+                                border.width: 2
+                                Behavior on width { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: swatchMouse.pressed ? 14 : swatch.chosen ? 18 : 20; height: width
+                                radius: swatch.chosen ? 6 : width / 2
+                                color: swatch.modelData
+                                border.color: Theme.outline
+                                border.width: swatch.modelData === "#1a1b26" ? 1 : 0
+                                Behavior on width { NumberAnimation { duration: Theme.fast } }
+                                Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                            }
+                            MouseArea {
+                                id: swatchMouse
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: win.markColor = swatch.modelData
+                            }
+                        }
+                    }
+                    Item { width: 8; height: 1 }
+                    Repeater {
+                        model: 3
+                        delegate: Item {
+                            id: sizeButton
+                            required property int index
+                            readonly property bool chosen: win.markSize === index
+                            width: 30; height: 36
+                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: sizeButton.chosen ? 12 : 15
+                                color: sizeButton.chosen ? Theme.secondaryContainer : sizeMouse.containsMouse ? Theme.surfaceHighest : "transparent"
+                                Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                            }
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: [5, 9, 14][sizeButton.index]; height: width
+                                radius: width / 2
+                                color: sizeButton.chosen ? Theme.secondaryContainerText : Theme.textDim
+                            }
+                            MouseArea {
+                                id: sizeMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: win.markSize = sizeButton.index
+                            }
+                        }
+                    }
+                }
+                Item { width: 6; height: 1 }
+                Divider {}
+                Item { width: 6; height: 1 }
+                IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0; onClicked: win.undo() }
+                Item { width: 4; height: 1 }
+                TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Done"); onClicked: win.endMarkup() }
                 Item { width: 2; height: 1 }
             }
 
@@ -1074,7 +1395,7 @@ Window {
         // ---- Filmstrip ----
         Rectangle {
             id: strip
-            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing
+            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing && !win.reading
             readonly property real thumb: 56
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(parent.width - 2 * (Theme.edge + 56 + 16), ImageList.count * (thumb + 8) + 24)
@@ -1404,8 +1725,9 @@ Window {
                 o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv
                 o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
                 o.adjust = e.adj || {}
+                o.marks = e.marks || []
             } else {
-                o.rotation = 0; o.flipH = false; o.flipV = false; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}
+                o.rotation = 0; o.flipH = false; o.flipV = false; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []
             }
             Editor.exportImage(o)
         }
@@ -1431,13 +1753,13 @@ Window {
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: { win.driver = viewer; viewer.zoomBy(1.25, true) } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["-", "Ctrl+-"]; onActivated: { win.driver = viewer; viewer.zoomBy(1 / 1.25, true) } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["0", "Ctrl+0"]; onActivated: { win.driver = viewer; viewer.setMode("fit", true) } }
-    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping && !win.marking); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.gridOpen)); sequence: "Escape"; onActivated: win.closeGrid() }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open && !win.reading)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (menu.open)); sequence: "Escape"; onActivated: menu.close() }
     Shortcut { enabled: !win.overlayOpen; sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
@@ -1445,16 +1767,32 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing)); sequence: "F5"; onActivated: win.slideshow ? win.stopSlideshow() : win.startSlideshow() }
     Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "A"; onActivated: win.ambientOn = !win.ambientOn }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.gridOpen && !win.slideshow)); sequences: ["Delete"]; onActivated: win.trashCurrent() }
-    Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+C"; onActivated: win.act("copyImage", "") }
+    Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen && !win.reading); sequence: "Ctrl+C"; onActivated: win.act("copyImage", "") }
+    // Copy text
+    Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen && !win.slideshow && !win.comparing && !menu.open; sequence: "O"; onActivated: win.reading ? win.endReading() : win.startReading() }
+    Shortcut { enabled: !win.overlayOpen && win.reading && !menu.open; sequence: "Escape"; onActivated: win.endReading() }
+    Shortcut { enabled: !win.overlayOpen && win.reading; sequence: "Ctrl+C"; onActivated: win.copyRead() }
+    Shortcut { enabled: !win.overlayOpen && win.reading; sequence: "Ctrl+A"; onActivated: textLayer.selectAll() }
     Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
     // Edit mode
-    readonly property bool tools: editing && !cropping
+    readonly property bool tools: editing && !cropping && !marking
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "H"; onActivated: win.flip(true) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "V"; onActivated: win.flip(false) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "C"; onActivated: win.startCrop() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "A"; onActivated: win.toggleAdjust() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "M"; onActivated: win.startMarkup() }
+    // Markup mode
+    readonly property bool markKeys: win.marking && !win.overlayOpen
+    Shortcut { enabled: win.markKeys; sequence: "1"; onActivated: win.markTool = "pen" }
+    Shortcut { enabled: win.markKeys; sequence: "2"; onActivated: win.markTool = "arrow" }
+    Shortcut { enabled: win.markKeys; sequence: "3"; onActivated: win.markTool = "box" }
+    Shortcut { enabled: win.markKeys; sequence: "4"; onActivated: win.markTool = "text" }
+    Shortcut { enabled: win.markKeys; sequence: "5"; onActivated: win.markTool = "blur" }
+    Shortcut { enabled: win.markKeys; sequence: "6"; onActivated: win.markTool = "pixelate" }
+    Shortcut { enabled: win.markKeys; sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: win.markKeys; sequences: ["Escape", "Return", "Enter", "M"]; onActivated: win.endMarkup() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }

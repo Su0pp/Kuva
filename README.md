@@ -59,6 +59,9 @@ shapes and motion, and a calm interface that gets out of the way of the picture.
   Nothing touches the file until you save.
 - Colour adjustments (A): exposure, brightness, contrast, saturation and warmth, previewed
   live on the GPU as you drag. Hold the compare button or `\` to see the original.
+- Markup (M): pen, arrow, box and text in nine Tokyo Night colours and three sizes, plus
+  blur and pixelate for hiding faces, names or numbers. Markup scales with the picture,
+  follows rotations and flips, and keeps its colours when you adjust the photo.
 - Save a copy, or replace the original (asks first by default; written safely through a
   temporary file).
 - JPEGs keep their EXIF, XMP and colour profile; the orientation tag and stored size are
@@ -73,6 +76,10 @@ shapes and motion, and a calm interface that gets out of the way of the picture.
 **Other actions**
 - Set as wallpaper (hyprpaper or swww, with a choice of monitor when you have several).
 - Copy the image or its path to the clipboard.
+- Copy text from a picture (O): screenshots, documents, signs. Every word found is
+  highlighted; drag across words to select them like text, double-click for a line, or
+  copy it all. Reads with tesseract in the languages you pick in Settings; dark
+  screenshots and faint text are prepared so they read well.
 - Move to the Trash (freedesktop.org trash, including other drives' trash folders), with Undo.
 
 **Look and feel**
@@ -98,6 +105,8 @@ Optional:
   camera RAW decoding
 - **hyprpaper** or **swww**: for "Set as wallpaper"
 - **ffmpeg**: lets wallpaper colours work with video wallpapers
+- **tesseract** and its language data: for "Copy text" (found at run time, no rebuild
+  needed)
 - **Google Sans**: the intended font (any sans-serif works as a fallback)
 
 ## Building
@@ -107,6 +116,7 @@ Optional:
 ```sh
 sudo pacman -S --needed qt6-base qt6-declarative qt6-svg qt6-shadertools qt6-imageformats cmake ninja
 sudo pacman -S --needed kimageformats libraw   # optional: AVIF, HEIC, JXL, RAW…
+sudo pacman -S --needed tesseract tesseract-data-eng   # optional: Copy text (add e.g. tesseract-data-fin)
 ```
 
 ### Debian / Ubuntu
@@ -115,6 +125,7 @@ sudo pacman -S --needed kimageformats libraw   # optional: AVIF, HEIC, JXL, RAW�
 sudo apt install qt6-base-dev qt6-declarative-dev qt6-shadertools-dev qml6-module-qtquick \
     qml6-module-qtquick-dialogs qml6-module-qtquick-shapes qml6-module-qtquick-window \
     qml6-module-qtqml-workerscript qt6-svg-plugins qt6-image-formats-plugins cmake ninja-build g++
+sudo apt install tesseract-ocr   # optional: Copy text (add e.g. tesseract-ocr-fin)
 ```
 
 Other distributions need the equivalent Qt 6 packages.
@@ -160,6 +171,7 @@ If your launcher still shows a generic icon, refresh the icon cache
 | 1 | 100% |
 | F / F11 | Fullscreen (Esc leaves) |
 | S | Filmstrip on / off |
+| O | Copy text from the picture (Ctrl+A selects all, Ctrl+C copies, Esc closes) |
 | G | All images (grid) |
 | I / Ctrl+I | Details pane |
 | T | Background behind transparent images |
@@ -183,6 +195,7 @@ While editing:
 | H / V | Flip horizontally / vertically |
 | C | Crop (Enter applies, Esc cancels) |
 | A | Colour adjustments |
+| M | Markup (1–6 pick pen, arrow, box, text, blur, pixelate; Enter or Esc when done) |
 | `\` (hold) | Show the original colours |
 | Ctrl+Z | Undo |
 | Ctrl+S | Save a copy |
@@ -224,6 +237,8 @@ src/
   exif.*            EXIF reader, metadata fix-up for edited JPEGs
   editor.*          applies edits and saves in the background
   adjust.*          colour adjustments for saving (same maths as the shader)
+  markup.*          draws markup into the saved image
+  ocr.*             reads text with tesseract (Copy text)
   actions.*         wallpaper, clipboard, trash
   colorscheme.*     wallpaper-based colours (OKLCH)
   settings.h        stored settings
@@ -234,6 +249,7 @@ qml/
   …                 grid, details pane, crop overlay, menus, settings page
 shaders/
   adjust.frag       live preview of colour adjustments
+  blur.frag         blur markup
 data/
   kuva.svg          app icon
 docs/screenshots/   pictures for this README

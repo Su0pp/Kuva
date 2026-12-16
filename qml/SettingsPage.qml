@@ -13,6 +13,18 @@ Item {
     required property var app   // the window, which owns the settings
     signal closeRequested()
 
+    // tesseract's language codes in words (unknown ones stay as codes).
+    readonly property var langNames: ({
+        eng: qsTr("English"), fin: qsTr("Finnish"), swe: qsTr("Swedish"), deu: qsTr("German"), fra: qsTr("French"),
+        spa: qsTr("Spanish"), ita: qsTr("Italian"), nld: qsTr("Dutch"), pol: qsTr("Polish"), por: qsTr("Portuguese"),
+        rus: qsTr("Russian"), ukr: qsTr("Ukrainian"), ces: qsTr("Czech"), est: qsTr("Estonian"), dan: qsTr("Danish"),
+        nor: qsTr("Norwegian"), tur: qsTr("Turkish"), jpn: qsTr("Japanese"), jpn_vert: qsTr("Japanese (vertical)"),
+        kor: qsTr("Korean"), chi_sim: qsTr("Chinese (simplified)"), chi_tra: qsTr("Chinese (traditional)"),
+        hun: qsTr("Hungarian"), ell: qsTr("Greek"), ara: qsTr("Arabic"), heb: qsTr("Hebrew"), hin: qsTr("Hindi"),
+        ind: qsTr("Indonesian"), tha: qsTr("Thai"), vie: qsTr("Vietnamese"), lat: qsTr("Latin")
+    })
+    function langName(code) { return langNames[code] || code }
+
     visible: card.opacity > 0
     function show() { open = true; flick.contentY = 0 }
 
@@ -324,6 +336,90 @@ Item {
                     subtitle: qsTr("Replace has to be pressed twice")
                     onClicked: page.app.askReplace = !page.app.askReplace
                     Switch { anchors.verticalCenter: parent.verticalCenter; checked: page.app.askReplace; onToggled: page.app.askReplace = !checked }
+                }
+
+                // ------------------------------------------------ Copy text
+                SectionLabel { text: qsTr("Copy text") }
+                SettingRow {
+                    visible: !Ocr.available
+                    first: true
+                    last: true
+                    icon: Icons.text_scan
+                    title: qsTr("Needs tesseract")
+                    subtitle: qsTr("Install tesseract and a language pack (tesseract-data-eng on Arch) to read text in pictures")
+                    TextButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: "tonal"
+                        text: qsTr("Check again")
+                        onClicked: Ocr.refresh()
+                    }
+                }
+                SettingRow {
+                    visible: Ocr.available
+                    first: true
+                    icon: Icons.text_scan
+                    title: qsTr("Languages")
+                    subtitle: page.app.ocrLangs.map(c => page.langName(c)).join(", ") + " · O"
+                }
+                // Installed language packs as filter chips
+                Item {
+                    visible: Ocr.available
+                    width: parent.width
+                    height: chips.implicitHeight + 32
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: Theme.radiusXL - 8
+                        color: Theme.surface
+                        Rectangle { width: parent.width; height: parent.radius; radius: Theme.radiusSmall; color: Theme.surface }
+                    }
+                    Flow {
+                        id: chips
+                        x: 56
+                        y: 12
+                        width: parent.width - x - 20
+                        spacing: 8
+                        Repeater {
+                            model: Ocr.languages.slice().sort((a, b) => page.langName(a).localeCompare(page.langName(b)))
+                            delegate: Rectangle {
+                                id: chip
+                                required property string modelData
+                                readonly property bool on: page.app.ocrLangs.indexOf(modelData) >= 0
+                                width: chipRow.implicitWidth + (on ? 24 : 32)
+                                height: 32
+                                radius: Theme.radiusSmall
+                                color: on ? Theme.primaryContainer : chipMouse.containsMouse ? Theme.surfaceHigh : "transparent"
+                                border.width: on ? 0 : 1
+                                border.color: Theme.outline
+                                Behavior on color { ColorAnimation { duration: Theme.fast } }
+                                Row {
+                                    id: chipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Icon {
+                                        visible: chip.on
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        path: Icons.check
+                                        size: 16
+                                        color: Theme.primaryContainerText
+                                    }
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: page.langName(chip.modelData)
+                                        color: chip.on ? Theme.primaryContainerText : Theme.textDim
+                                        font.family: Theme.font
+                                        font.pixelSize: Theme.textSmall + 1
+                                    }
+                                }
+                                MouseArea {
+                                    id: chipMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: page.app.toggleOcrLang(chip.modelData)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // ------------------------------------------------ Files

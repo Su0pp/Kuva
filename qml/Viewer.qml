@@ -62,7 +62,10 @@ Item {
     function setEdit(e) { current.edit = e }
     // `adj` holds colour adjustments (exposure, brightness, contrast, saturation, warmth,
     // each -100..100), or null for none.
-    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, crop: null, adj: null })
+    // `marks` is the markup (see src/markup.h), or null for none.
+    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, crop: null, adj: null, marks: null })
+    // The crop applied on screen right now (none while cropping).
+    readonly property var shownCrop: current.crop
     // Shows the picture without its colour adjustments (hold to compare).
     property bool adjustBypass: false
     // While cropping the whole image is shown, with room around it for the handles.
@@ -266,6 +269,38 @@ Item {
         onStatusChanged: check()
     }
 
+    // Blur or pixelate markup over part of a layer: the area is copied small and drawn
+    // back up, blocky (pixelate) or smooth and softened (blur). Matches Markup::redact().
+    component RedactBox: Item {
+        id: rb
+        required property var modelData
+        property Item owner
+        property real k: 1
+        readonly property bool blur: modelData.type === "blur"
+        readonly property int tw: Math.max(1, Math.ceil(modelData.w / modelData.block))
+        readonly property int th: Math.max(1, Math.ceil(modelData.h / modelData.block))
+        x: modelData.x * k
+        y: modelData.y * k
+        width: modelData.w * k
+        height: modelData.h * k
+        ShaderEffectSource {
+            id: copy
+            anchors.fill: parent
+            sourceItem: rb.owner
+            sourceRect: Qt.rect(rb.x, rb.y, rb.width, rb.height)
+            textureSize: Qt.size(rb.tw, rb.th)
+            smooth: rb.blur
+            visible: !rb.blur
+        }
+        ShaderEffect {
+            anchors.fill: parent
+            visible: rb.blur
+            property variant source: copy
+            property size texel: Qt.size(1 / rb.tw, 1 / rb.th)
+            fragmentShader: "qrc:/Kuva/blur.frag.qsb"
+        }
+    }
+
     // Applies a layer's colour adjustments (shaders/adjust.frag) while it has any.
     component AdjustBox: Item {
         id: box
@@ -333,6 +368,7 @@ Item {
 
         property var edit: view.noEdit
         property bool animateEdits: false
+        readonly property var redactions: (edit.marks || []).filter(m => m.type === "blur" || m.type === "pixelate")
         readonly property int rot: ((edit.rot % 360) + 360) % 360
         readonly property bool turned: rot % 180 !== 0
         readonly property real fullW: turned ? naturalH : naturalW
@@ -455,6 +491,14 @@ Item {
             width: layer.fullW * layer.k
             height: layer.fullH * layer.k
 
+          // The picture without its markup, upright in the rotated image's frame (what the
+          // blur and pixelate boxes copy from).
+          Item {
+            id: geo
+            width: parent.width
+            height: parent.height
+            // (Inside a RedactBox, `layer` means the box's own Item.layer.)
+            readonly property real k: layer.k
             Item {
                 id: pix
                 anchors.centerIn: parent
@@ -650,6 +694,11 @@ Item {
                     smooth: view.zoom < 3
                 }
               }
+            }
+          }
+            Repeater {
+                model: layer.redactions
+                delegate: RedactBox { owner: geo; k: geo.k }
             }
         }
     }
