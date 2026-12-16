@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Window
 import QtQuick.Dialogs
@@ -20,11 +23,13 @@ Window {
 
     property int navDirection: 0
     function goNext() {
+        browseDirection = 1
         navDirection = 1
         if (!ImageList.next()) { navDirection = 0; viewer.nudge(1); return }
         restartSlide()
     }
     function goPrevious() {
+        browseDirection = -1
         navDirection = -1
         if (!ImageList.previous()) { navDirection = 0; viewer.nudge(-1); return }
         restartSlide()
@@ -85,6 +90,9 @@ Window {
     property bool askReplace: boolSetting("edit/askReplace", true)
     onAskReplaceChanged: Settings.setValue("edit/askReplace", askReplace)
     readonly property bool settingsOpen: settingsPage.open
+    readonly property bool exportOpen: exportPage.open
+    // A dialog-like page is open: most shortcuts pause.
+    readonly property bool overlayOpen: settingsPage.open || exportPage.open
     function openSettings() { menu.close(); settingsPage.show() }
 
     Binding { target: ColorScheme; property: "mode"; value: win.colorMode }
@@ -115,6 +123,9 @@ Window {
         case "ambient": ambientOn = !ambientOn; break
         case "settings": openSettings(); break
         case "compare": startCompare(); break
+        case "rotateRight": quickRotate(90); break
+        case "rotateLeft": quickRotate(-90); break
+        case "export": openExport(); break
         case "trash": trashCurrent(); break
         }
     }
@@ -216,6 +227,56 @@ Window {
         if (syncing) Qt.callLater(function () { target.syncFrom(source) })
     }
 
+    // ---- Lossless rotate (JPEG) ----
+    // Turns the picture on screen at once, then rewrites only the file's orientation tag.
+    function quickRotate(d) {
+        const path = ImageList.currentPath
+        if (path === "" || editing || comparing || Editor.busy)
+            return
+        if (!Editor.isLosslessJpeg(path)) {
+            toast.show(qsTr("Quick rotation is lossless and works on JPEGs. Use Edit (E) for this image."))
+            return
+        }
+        const e = viewer.edit
+        viewer.setEdit(editWith({ rot: e.rot + d, crop: null }))
+        viewer.setMode("fit", true)
+        Editor.rotateLossless(path, d, false, false)
+    }
+    Connections {
+        target: Editor
+        function onRotated(ok, path, message) {
+            if (ok) {
+                ImageList.reloadCurrent()
+            } else {
+                viewer.setEdit(viewer.noEdit)
+                toast.show(qsTr("Couldn't rotate: %1").arg(message))
+            }
+        }
+        function onExported(ok, path, message) {
+            if (!ok) {
+                toast.show(qsTr("Couldn't export: %1").arg(message))
+                return
+            }
+            exportPage.open = false
+            const name = path.substring(path.lastIndexOf("/") + 1)
+            toast.show(qsTr("Exported %1").arg(name), qsTr("Open"), function () {
+                if (win.editing) win.endEdit(true)
+                win.navDirection = 0
+                ImageList.open(path)
+            })
+            if (path.substring(0, path.lastIndexOf("/")) === ImageList.folder)
+                ImageList.refresh()
+        }
+    }
+
+    // ---- Export ----
+    function openExport() {
+        if (!haveImage || slideshow || comparing) return
+        menu.close()
+        if (gridOpen) closeGrid()
+        exportPage.show()
+    }
+
     // ---- Slideshow ----
     property bool slideshow: false
     property bool slidePaused: false
@@ -295,8 +356,10 @@ Window {
     readonly property bool canEdit: viewer.hasImage && !ImageList.currentAnimated && ImageList.currentInfo.vector !== true
     readonly property bool dirty: {
         const e = viewer.edit
-        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || e.crop !== null
+        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || e.crop !== null || !!e.adj
     }
+    // The current edit with some fields changed.
+    function editWith(changes) { return Object.assign({}, viewer.edit, changes) }
     readonly property bool cropping: viewer.cropping
     property bool confirmReplace: false
     property bool escArmed: false
@@ -325,9 +388,42 @@ Window {
             viewer.setMode("fit", true)
         }
         editing = false
+        adjustOpen = false
         history = []
         confirmReplace = false
         escArmed = false
+    }
+
+    // ---- Colour adjustments ----
+    property bool adjustOpen: false
+    property bool compareHeld: false
+    // A drag (or a run of wheel steps) is one step in the undo history.
+    property bool adjustGesture: false
+    Timer { id: adjustSettle; interval: 700; onTriggered: win.adjustGesture = false }
+    function toggleAdjust() {
+        if (!editing || viewer.cropping)
+            return
+        adjustOpen = !adjustOpen
+    }
+    function setAdjust(key, value) {
+        if (!adjustGesture) {
+            history = history.concat([viewer.edit])
+            adjustGesture = true
+            confirmReplace = false
+        }
+        adjustSettle.restart()
+        const a = Object.assign({ exposure: 0, brightness: 0, contrast: 0, saturation: 0, warmth: 0 }, viewer.edit.adj || {})
+        a[key] = Math.round(value)
+        const any = a.exposure || a.brightness || a.contrast || a.saturation || a.warmth
+        viewer.setEdit(editWith({ adj: any ? a : null }))
+    }
+    function endAdjustGesture() { adjustGesture = false; adjustSettle.stop() }
+    function resetAdjust() {
+        if (viewer.edit.adj) {
+            endAdjustGesture()
+            history = history.concat([viewer.edit])
+            viewer.setEdit(editWith({ adj: null }))
+        }
     }
     function pushEdit(e) {
         history = history.concat([viewer.edit])
@@ -336,6 +432,7 @@ Window {
         viewer.setMode("fit", true)
     }
     function undo() {
+        endAdjustGesture()
         if (history.length === 0)
             return
         const h = history.slice()
@@ -354,7 +451,7 @@ Window {
             c = d > 0 ? { x: H - c.y - c.height, y: c.x, width: c.height, height: c.width }
                       : { x: c.y, y: W - c.x - c.width, width: c.height, height: c.width }
         }
-        pushEdit({ rot: e.rot + d, fh: e.fh, fv: e.fv, crop: c })
+        pushEdit(editWith({ rot: e.rot + d, crop: c }))
     }
     // Flips as seen on screen. The image is mirrored in its own axes before rotating,
     // so a quarter-turned image flips "the other" axis.
@@ -367,12 +464,13 @@ Window {
         if (c)
             c = horizontal ? { x: viewer.fullW - c.x - c.width, y: c.y, width: c.width, height: c.height }
                            : { x: c.x, y: viewer.fullH - c.y - c.height, width: c.width, height: c.height }
-        pushEdit({ rot: e.rot, fh: fh, fv: fv, crop: c })
+        pushEdit(editWith({ fh: fh, fv: fv, crop: c }))
     }
     function startCrop() {
         if (!editing || viewer.cropping)
             return
         viewer.cropping = true
+        adjustOpen = false
         cropPortrait = viewer.fullH > viewer.fullW
         cropAspectId = 0
         cropper.aspect = 0
@@ -399,8 +497,7 @@ Window {
         c.height = Math.min(c.height, H - c.y)
         const whole = c.x <= 0 && c.y <= 0 && c.width >= W - 1 && c.height >= H - 1
         viewer.cropping = false
-        const e = viewer.edit
-        pushEdit({ rot: e.rot, fh: e.fh, fv: e.fv, crop: whole ? null : c })
+        pushEdit(editWith({ crop: whole ? null : c }))
     }
     function cancelCrop() {
         viewer.cropping = false
@@ -418,7 +515,7 @@ Window {
         const e = viewer.edit
         const c = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
         savingReplace = replace
-        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, c, replace)
+        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, c, e.adj || {}, replace)
     }
     property bool savingReplace: false
     Timer { id: replaceTimer; interval: 3500; onTriggered: win.confirmReplace = false }
@@ -442,14 +539,17 @@ Window {
             }
             // The edited view stays on the outgoing image while the saved file fades in.
             win.editing = false
+            win.adjustOpen = false
             win.history = []
+            const lossless = message === "lossless"
             if (win.savingReplace) {
                 ImageList.reloadCurrent()
-                toast.show(qsTr("Saved"))
+                toast.show(lossless ? qsTr("Saved without re-encoding") : qsTr("Saved"))
             } else {
                 win.navDirection = 0
                 ImageList.open(path)
-                toast.show(qsTr("Saved as %1").arg(path.substring(path.lastIndexOf("/") + 1)))
+                const name = path.substring(path.lastIndexOf("/") + 1)
+                toast.show(lossless ? qsTr("Saved as %1, without re-encoding").arg(name) : qsTr("Saved as %1").arg(name))
             }
         }
     }
@@ -473,8 +573,17 @@ Window {
     }
 
     // Warm the cache for the neighbours so stepping through is instant.
-    Image { visible: false; asynchronous: true; autoTransform: true; source: ImageList.count > 1 ? ImageList.urlAt(1) : "" }
-    Image { visible: false; asynchronous: true; autoTransform: true; source: ImageList.count > 2 ? ImageList.urlAt(-1) : "" }
+    // Only the one you're heading towards: each preloaded image is a full decoded copy
+    // (33 MB for a 4K photo). Off during compare and slideshow shuffle, where the next
+    // image isn't the neighbour.
+    property int browseDirection: 1
+    Image {
+        visible: false
+        asynchronous: true
+        autoTransform: true
+        source: ImageList.count > 1 && !win.comparing && !(win.slideshow && win.slideShuffle)
+                ? ImageList.urlAt(win.browseDirection) : ""
+    }
 
     // ---- Chrome visibility ----
 
@@ -487,8 +596,12 @@ Window {
     Item {
         id: root
         anchors { left: parent.left; top: parent.top; bottom: parent.bottom }
-        width: pane.x
+        width: Math.min(pane.x, adjustPane.x)
         focus: true
+
+        // Hold \ in edit mode to see the picture without its colour adjustments.
+        Keys.onPressed: (k) => { if (k.key === Qt.Key_Backslash && win.editing && !k.isAutoRepeat) { win.compareHeld = true; k.accepted = true } }
+        Keys.onReleased: (k) => { if (k.key === Qt.Key_Backslash && !k.isAutoRepeat) { win.compareHeld = false; k.accepted = true } }
 
         // Qt re-sends hover events whenever the scene changes, so only real movement counts.
         HoverHandler {
@@ -534,6 +647,7 @@ Window {
             visible: win.haveImage
             hideCursor: win.fullscreen && !win.chromeShown
             backdrop: win.backdrop
+            adjustBypass: win.editing && (adjustPane.comparing || win.compareHeld)
             onActivity: { win.driver = viewer; win.poke() }
         }
 
@@ -899,11 +1013,13 @@ Window {
                 IconButton { icon: Icons.flip_h; tip: qsTr("Flip horizontally (H)"); onClicked: win.flip(true) }
                 IconButton { icon: Icons.flip_v; tip: qsTr("Flip vertically (V)"); onClicked: win.flip(false) }
                 IconButton { icon: Icons.crop; tip: qsTr("Crop (C)"); checked: viewer.edit.crop !== null; onClicked: win.startCrop() }
+                IconButton { icon: Icons.tune; tip: qsTr("Adjust colours (A)"); checked: win.adjustOpen; onClicked: win.toggleAdjust() }
                 Item { width: 6; height: 1 }
                 Divider {}
                 Item { width: 6; height: 1 }
                 IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0; onClicked: win.undo() }
                 IconButton { icon: Icons.reset; tip: qsTr("Reset all edits"); enabled: win.dirty; onClicked: win.resetEdits() }
+                IconButton { icon: Icons.export_icon; tip: qsTr("Export… (Ctrl+Shift+E)"); onClicked: win.openExport() }
                 Item { width: 10; height: 1 }
                 TextButton {
                     anchors.verticalCenter: parent.verticalCenter
@@ -1243,7 +1359,7 @@ Window {
         width: Math.min(360, Math.max(300, win.width * 0.28))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        x: win.paneOpen ? win.width - width : win.width
+        x: win.paneOpen && !win.adjustOpen ? win.width - width : win.width
         visible: x < win.width
         imgW: viewer.current.naturalW
         imgH: viewer.current.naturalH
@@ -1252,11 +1368,47 @@ Window {
         onCopied: (what) => toast.show(qsTr("Copied %1").arg(what.toLowerCase()))
     }
 
+    AdjustPane {
+        id: adjustPane
+        width: Math.min(360, Math.max(300, win.width * 0.26))
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        x: win.adjustOpen ? win.width - width : win.width
+        visible: x < win.width
+        adj: viewer.edit.adj
+        Behavior on x { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+        onAdjusted: (key, value) => win.setAdjust(key, value)
+        onReleased: win.endAdjustGesture()
+        onResetRequested: win.resetAdjust()
+        onCloseRequested: win.adjustOpen = false
+    }
+
     SettingsPage {
         id: settingsPage
         anchors.fill: parent
         app: win
         onCloseRequested: { settingsPage.open = false; root.forceActiveFocus() }
+    }
+
+    ExportPage {
+        id: exportPage
+        anchors.fill: parent
+        app: win
+        hasEdits: win.editing && win.dirty
+        srcW: win.editing && win.dirty ? viewer.imgW : viewer.current.naturalW
+        srcH: win.editing && win.dirty ? viewer.imgH : viewer.current.naturalH
+        onCloseRequested: { exportPage.open = false; root.forceActiveFocus() }
+        onExportRequested: (o) => {
+            const e = viewer.edit
+            if (o.applyEdits) {
+                o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv
+                o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
+                o.adjust = e.adj || {}
+            } else {
+                o.rotation = 0; o.flipH = false; o.flipV = false; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}
+            }
+            Editor.exportImage(o)
+        }
     }
 
     readonly property bool compact: root.width < 980
@@ -1270,55 +1422,60 @@ Window {
     }
 
     // ---- Keys ----
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequences: ["Right", "PgDown", "L"]; onActivated: win.goNext() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "Space"; onActivated: win.goNext() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.slideshow)); sequence: "Space"; onActivated: win.toggleSlidePause() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequences: ["Left", "Backspace", "PgUp", "H"]; onActivated: win.goPrevious() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "Home"; onActivated: win.goFirst() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "End"; onActivated: win.goLast() }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: { win.driver = viewer; viewer.zoomBy(1.25, true) } }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["-", "Ctrl+-"]; onActivated: { win.driver = viewer; viewer.zoomBy(1 / 1.25, true) } }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequences: ["0", "Ctrl+0"]; onActivated: { win.driver = viewer; viewer.setMode("fit", true) } }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen && !win.cropping); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.gridOpen)); sequence: "Escape"; onActivated: win.closeGrid() }
-    Shortcut { enabled: !win.settingsOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (menu.open)); sequence: "Escape"; onActivated: menu.close() }
-    Shortcut { enabled: !win.settingsOpen; sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "E"; onActivated: win.startEdit() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing)); sequence: "F5"; onActivated: win.slideshow ? win.stopSlideshow() : win.startSlideshow() }
-    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "A"; onActivated: win.ambientOn = !win.ambientOn }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (!win.editing && !win.gridOpen && !win.slideshow)); sequences: ["Delete"]; onActivated: win.trashCurrent() }
-    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+C"; onActivated: win.act("copyImage", "") }
-    Shortcut { enabled: !win.settingsOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequences: ["Right", "PgDown", "L"]; onActivated: win.goNext() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "Space"; onActivated: win.goNext() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.slideshow)); sequence: "Space"; onActivated: win.toggleSlidePause() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequences: ["Left", "Backspace", "PgUp", "H"]; onActivated: win.goPrevious() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "Home"; onActivated: win.goFirst() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "End"; onActivated: win.goLast() }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: { win.driver = viewer; viewer.zoomBy(1.25, true) } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["-", "Ctrl+-"]; onActivated: { win.driver = viewer; viewer.zoomBy(1 / 1.25, true) } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["0", "Ctrl+0"]; onActivated: { win.driver = viewer; viewer.setMode("fit", true) } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.gridOpen)); sequence: "Escape"; onActivated: win.closeGrid() }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (menu.open)); sequence: "Escape"; onActivated: menu.close() }
+    Shortcut { enabled: !win.overlayOpen; sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow)); sequence: "E"; onActivated: win.startEdit() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing)); sequence: "F5"; onActivated: win.slideshow ? win.stopSlideshow() : win.startSlideshow() }
+    Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "A"; onActivated: win.ambientOn = !win.ambientOn }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.gridOpen && !win.slideshow)); sequences: ["Delete"]; onActivated: win.trashCurrent() }
+    Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+C"; onActivated: win.act("copyImage", "") }
+    Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
     // Edit mode
     readonly property bool tools: editing && !cropping
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "H"; onActivated: win.flip(true) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "V"; onActivated: win.flip(false) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "C"; onActivated: win.startCrop() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.tools)); sequence: "Escape"; onActivated: win.escapeEdit() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.cropping)); sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
-    Shortcut { enabled: !win.comparing && (!win.settingsOpen && (win.cropping)); sequence: "Escape"; onActivated: win.cancelCrop() }
-    Shortcut { enabled: !win.settingsOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
-    Shortcut { sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "H"; onActivated: win.flip(true) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "V"; onActivated: win.flip(false) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "C"; onActivated: win.startCrop() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "A"; onActivated: win.toggleAdjust() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Escape"; onActivated: win.escapeEdit() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.cropping)); sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.cropping)); sequence: "Escape"; onActivated: win.cancelCrop() }
+    Shortcut { enabled: !win.overlayOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
+    Shortcut { enabled: !win.exportOpen; sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
+    Shortcut { enabled: win.exportOpen; sequence: "Escape"; onActivated: exportPage.closeRequested() }
+    Shortcut { enabled: !win.overlayOpen && !win.slideshow && !win.comparing; sequence: "Ctrl+Shift+E"; onActivated: win.openExport() }
+    Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+R"; onActivated: win.quickRotate(90) }
+    Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+Shift+R"; onActivated: win.quickRotate(-90) }
     Shortcut { enabled: win.settingsOpen; sequence: "Escape"; onActivated: settingsPage.closeRequested() }
     // Compare
-    Shortcut { enabled: !win.settingsOpen && !win.comparing && !win.editing && !win.gridOpen && !win.slideshow; sequence: "K"; onActivated: win.startCompare() }
-    Shortcut { enabled: !win.settingsOpen && win.comparing && !menu.open; sequences: ["Escape", "K"]; onActivated: win.stopCompare() }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequences: ["Right", "Space", "PgDown"]; onActivated: win.stepCompare(1) }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequences: ["Left", "Backspace", "PgUp"]; onActivated: win.stepCompare(-1) }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "Shift+Right"; onActivated: win.stepLeft(1) }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "Shift+Left"; onActivated: win.stepLeft(-1) }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "X"; onActivated: win.swapCompare() }
-    Shortcut { enabled: !win.settingsOpen && win.comparing; sequence: "M"; onActivated: win.compareLayout = win.compareLayout === "side" ? "slider" : "side" }
+    Shortcut { enabled: !win.overlayOpen && !win.comparing && !win.editing && !win.gridOpen && !win.slideshow; sequence: "K"; onActivated: win.startCompare() }
+    Shortcut { enabled: !win.overlayOpen && win.comparing && !menu.open; sequences: ["Escape", "K"]; onActivated: win.stopCompare() }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequences: ["Right", "Space", "PgDown"]; onActivated: win.stepCompare(1) }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequences: ["Left", "Backspace", "PgUp"]; onActivated: win.stepCompare(-1) }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequence: "Shift+Right"; onActivated: win.stepLeft(1) }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequence: "Shift+Left"; onActivated: win.stepLeft(-1) }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequence: "X"; onActivated: win.swapCompare() }
+    Shortcut { enabled: !win.overlayOpen && win.comparing; sequence: "M"; onActivated: win.compareLayout = win.compareLayout === "side" ? "slider" : "side" }
     Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: Qt.quit() }
 }

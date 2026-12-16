@@ -1,5 +1,9 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "editor.h"
 
+#include "adjust.h"
 #include "exif.h"
 
 #include <QBuffer>
@@ -13,6 +17,10 @@
 #include <QSaveFile>
 #include <QThreadPool>
 #include <QTransform>
+#include <QPainter>
+#include <QColorSpace>
+
+#include <algorithm>
 
 namespace {
 
@@ -26,41 +34,95 @@ QByteArray writerFormat(const QString &path)
     return QImageWriter::supportedImageFormats().contains(ext) ? ext : QByteArray();
 }
 
-// Re-inserts the original's EXIF (normalized) and XMP segments after SOI.
-QByteArray withJpegMetadata(const QByteArray &encoded, const QByteArray &original, QSize size)
+// The original's metadata as JPEG APP1 segments: EXIF (normalized for the new pixels,
+// location removed if asked) and XMP. JPEG sources give both; other sources their EXIF.
+QByteArray metadataSegments(const QByteArray &original, const QString &path, QSize size, const QString &mode)
 {
-    if (!encoded.startsWith("\xFF\xD8") || !original.startsWith("\xFF\xD8"))
-        return encoded;
+    if (mode == QLatin1String("none"))
+        return {};
+    const bool noLocation = mode == QLatin1String("nolocation");
+    auto segment = [](const QByteArray &body) {
+        QByteArray seg;
+        if (body.size() + 2 > 0xFFFF)
+            return seg;
+        seg += "\xFF\xE1";
+        seg += char((body.size() + 2) >> 8);
+        seg += char((body.size() + 2) & 0xFF);
+        seg += body;
+        return seg;
+    };
+    auto exifSegment = [&](QByteArray tiff) {
+        tiff = Exif::normalizedForSave(tiff, size);
+        if (noLocation)
+            tiff = Exif::withoutLocation(tiff);
+        return segment(QByteArray("Exif\0\0", 6) + tiff);
+    };
+
     QByteArray segments;
-    qsizetype p = 2;
-    while (p + 4 <= original.size() && uchar(original.at(p)) == 0xFF) {
-        const uchar marker = uchar(original.at(p + 1));
-        if (marker == 0xDA || marker == 0xD9)
-            break;
-        const int len = (uchar(original.at(p + 2)) << 8) | uchar(original.at(p + 3));
-        if (marker == 0xE1) {
-            QByteArray body = original.mid(p + 4, len - 2);
-            if (body.startsWith(QByteArray("Exif\0\0", 6))) {
-                const QByteArray tiff = Exif::normalizedForSave(body.mid(6), size);
-                body = QByteArray("Exif\0\0", 6) + tiff;
+    if (original.startsWith("\xFF\xD8")) {
+        qsizetype p = 2;
+        while (p + 4 <= original.size() && uchar(original.at(p)) == 0xFF) {
+            const uchar marker = uchar(original.at(p + 1));
+            if (marker == 0xDA || marker == 0xD9)
+                break;
+            const int len = (uchar(original.at(p + 2)) << 8) | uchar(original.at(p + 3));
+            if (marker == 0xE1) {
+                const QByteArray body = original.mid(p + 4, len - 2);
+                if (body.startsWith(QByteArray("Exif\0\0", 6)))
+                    segments += exifSegment(body.mid(6));
+                else if (!(noLocation && body.contains("GPS"))) // XMP can repeat the location
+                    segments += segment(body);
             }
-            if (body.size() + 2 <= 0xFFFF) {
-                segments += "\xFF\xE1";
-                segments += char((body.size() + 2) >> 8);
-                segments += char((body.size() + 2) & 0xFF);
-                segments += body;
-            }
+            p += 2 + len;
         }
-        p += 2 + len;
+    } else {
+        const QByteArray tiff = Exif::tiffBlock(path);
+        if (!tiff.isEmpty())
+            segments += exifSegment(tiff);
     }
-    if (segments.isEmpty())
+    return segments;
+}
+
+// Puts metadata segments right after SOI (Qt's own JFIF APP0 is dropped, so EXIF comes first).
+QByteArray withSegments(const QByteArray &encoded, const QByteArray &segments)
+{
+    if (segments.isEmpty() || !encoded.startsWith("\xFF\xD8"))
         return encoded;
-    // Drop Qt's own JFIF APP0 so EXIF comes first, as the spec wants.
     qsizetype rest = 2;
     if (encoded.size() > 6 && uchar(encoded.at(2)) == 0xFF && uchar(encoded.at(3)) == 0xE0)
         rest = 4 + ((uchar(encoded.at(4)) << 8) | uchar(encoded.at(5)));
     return QByteArray("\xFF\xD8", 2) + segments + encoded.mid(rest);
 }
+
+QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF &crop, QString *error)
+{
+    // Same order as the viewer: mirror in the image's own axes, then rotate, then crop.
+    if (flipH || flipV) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+        // mirrored() is deprecated from Qt 6.9 on.
+        Qt::Orientations dirs;
+        if (flipH) dirs |= Qt::Horizontal;
+        if (flipV) dirs |= Qt::Vertical;
+        img = img.flipped(dirs);
+#else
+        img = img.mirrored(flipH, flipV);
+#endif
+    }
+    const int rot = ((rotation % 360) + 360) % 360;
+    if (rot)
+        img = img.transformed(QTransform().rotate(rot));
+    if (!crop.isEmpty()) {
+        const QRect r = crop.toAlignedRect().intersected(img.rect());
+        if (r.isEmpty()) {
+            *error = QObject::tr("The crop is outside the image.");
+            return {};
+        }
+        img = img.copy(r);
+    }
+    return img;
+}
+
+bool isJpegData(const QByteArray &d) { return d.startsWith("\xFF\xD8\xFF"); }
 
 QString uniqueCopyPath(const QString &path, const QString &ext)
 {
@@ -90,7 +152,104 @@ void Editor::copyText(const QString &text) const
     QGuiApplication::clipboard()->setText(text);
 }
 
-void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, const QRectF &crop, bool replace)
+bool Editor::isLosslessJpeg(const QString &path) const
+{
+    const QString ext = QFileInfo(path).suffix().toLower();
+    if (ext != QLatin1String("jpg") && ext != QLatin1String("jpeg") && ext != QLatin1String("jpe")
+        && ext != QLatin1String("jfif"))
+        return false;
+    QFile f(path);
+    return f.open(QIODevice::ReadOnly) && isJpegData(f.read(3)) && QFileInfo(path).isWritable();
+}
+
+bool Editor::fileExists(const QString &path) const
+{
+    return QFileInfo::exists(path);
+}
+
+QVariantList Editor::exportFormats() const
+{
+    struct F { const char *id; const char *label; const char *ext; bool lossy; };
+    static const F all[] = {
+        { "jpeg", "JPEG", "jpg", true }, { "png", "PNG", "png", false }, { "webp", "WebP", "webp", true },
+        { "avif", "AVIF", "avif", true }, { "jxl", "JPEG XL", "jxl", true }, { "tiff", "TIFF", "tif", false },
+    };
+    const QList<QByteArray> writable = QImageWriter::supportedImageFormats();
+    QVariantList out;
+    for (const F &f : all) {
+        if (!writable.contains(QByteArray(f.id)))
+            continue;
+        out << QVariantMap{ { QStringLiteral("id"), QString::fromLatin1(f.id) },
+                            { QStringLiteral("label"), QString::fromLatin1(f.label) },
+                            { QStringLiteral("ext"), QString::fromLatin1(f.ext) },
+                            { QStringLiteral("lossy"), f.lossy } };
+    }
+    return out;
+}
+
+struct Editor::Job
+{
+    QString path, target;
+    int rotation = 0;
+    bool flipH = false, flipV = false;
+    QRectF crop;
+    Adjustments adjust;
+    bool replace = false;
+    QByteArray format;      // empty: from the target's extension
+    int longest = 0;        // 0: original size
+    int quality = 95;
+    QString metadata = QStringLiteral("keep");
+    bool lossless = false;  // only change the JPEG orientation tag
+};
+
+void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, const QRectF &crop,
+                  const QVariantMap &adjust, bool replace)
+{
+    Job job;
+    job.path = path;
+    job.rotation = rotation;
+    job.flipH = flipH;
+    job.flipV = flipV;
+    job.crop = crop;
+    job.adjust = Adjustments::fromMap(adjust);
+    job.replace = replace;
+    job.quality = m_quality;
+    job.lossless = crop.isEmpty() && job.adjust.isIdentity() && isLosslessJpeg(path);
+    job.target = replace ? path : (job.lossless ? uniqueCopyPath(path, QFileInfo(path).suffix()) : copyPath(path));
+    start(job, 0);
+}
+
+void Editor::rotateLossless(const QString &path, int rotation, bool flipH, bool flipV)
+{
+    Job job;
+    job.path = job.target = path;
+    job.rotation = rotation;
+    job.flipH = flipH;
+    job.flipV = flipV;
+    job.replace = true;
+    job.lossless = true;
+    start(job, 1);
+}
+
+void Editor::exportImage(const QVariantMap &o)
+{
+    Job job;
+    job.path = o.value(QStringLiteral("path")).toString();
+    job.target = o.value(QStringLiteral("target")).toString();
+    job.format = o.value(QStringLiteral("format")).toString().toLatin1();
+    job.longest = o.value(QStringLiteral("longest")).toInt();
+    job.quality = o.value(QStringLiteral("quality"), 90).toInt();
+    job.metadata = o.value(QStringLiteral("metadata"), QStringLiteral("keep")).toString();
+    job.rotation = o.value(QStringLiteral("rotation")).toInt();
+    job.flipH = o.value(QStringLiteral("flipH")).toBool();
+    job.flipV = o.value(QStringLiteral("flipV")).toBool();
+    job.crop = o.value(QStringLiteral("crop")).toRectF();
+    job.adjust = Adjustments::fromMap(o.value(QStringLiteral("adjust")).toMap());
+    job.replace = job.target == job.path;
+    start(job, 2);
+}
+
+void Editor::start(const Job &job, int kind)
 {
     if (m_busy)
         return;
@@ -98,78 +257,81 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
     emit busyChanged();
 
     QPointer<Editor> self(this);
-    const QString target = replace ? path : copyPath(path);
-    const int quality = m_quality;
-    QThreadPool::globalInstance()->start([=] {
+    QThreadPool::globalInstance()->start([self, job, kind] {
         QString error;
-        QSize outSize;
         bool ok = false;
         do {
-            QFile in(path);
+            QFile in(job.path);
             if (!in.open(QIODevice::ReadOnly)) { error = tr("Can't read the original."); break; }
             const QByteArray original = in.readAll();
             in.close();
 
-            QBuffer buf;
-            buf.setData(original);
-            buf.open(QIODevice::ReadOnly);
-            QImageReader reader(&buf);
-            reader.setAutoTransform(true);
-            QImage img = reader.read();
-            if (img.isNull()) { error = reader.errorString(); break; }
+            QByteArray bytes;
+            if (job.lossless) {
+                // Only the orientation tag changes; the compressed image stays as it is.
+                if (!isJpegData(original)) { error = tr("Not a JPEG file."); break; }
+                bytes = original;
+                const int o = Exif::composeOrientation(Exif::jpegOrientation(bytes), job.rotation, job.flipH, job.flipV);
+                if (!Exif::setJpegOrientation(bytes, o)) { error = tr("Couldn't update the orientation."); break; }
+            } else {
+                QBuffer buf;
+                buf.setData(original);
+                buf.open(QIODevice::ReadOnly);
+                QImageReader reader(&buf);
+                reader.setAutoTransform(true);
+                QImage img = reader.read();
+                if (img.isNull()) { error = reader.errorString(); break; }
+                img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, &error);
+                if (img.isNull()) break;
+                img = applyAdjustments(img, job.adjust);
+                if (job.longest > 0 && std::max(img.width(), img.height()) > job.longest)
+                    img = img.scaled(job.longest, job.longest, Qt::KeepAspectRatio, Qt::SmoothTransformation);
 
-            // Same order as the viewer: mirror in the image's own axes, then rotate.
-            if (flipH || flipV) {
-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
-                // mirrored() is deprecated from Qt 6.9 on.
-                Qt::Orientations dirs;
-                if (flipH) dirs |= Qt::Horizontal;
-                if (flipV) dirs |= Qt::Vertical;
-                img = img.flipped(dirs);
-#else
-                img = img.mirrored(flipH, flipV);
-#endif
+                QByteArray fmt = job.format.isEmpty() ? writerFormat(job.target) : job.format;
+                if (fmt.isEmpty()) fmt = "png";
+                // JPEG has no transparency: flatten on white rather than black.
+                if (fmt == "jpeg" && img.hasAlphaChannel()) {
+                    QImage flat(img.size(), QImage::Format_RGB32);
+                    flat.setColorSpace(img.colorSpace());
+                    flat.fill(Qt::white);
+                    QPainter p(&flat);
+                    p.drawImage(0, 0, img);
+                    p.end();
+                    img = flat;
+                }
+                QBuffer encoded;
+                encoded.open(QIODevice::WriteOnly);
+                QImageWriter writer(&encoded, fmt);
+                if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
+                    writer.setQuality(job.quality);
+                if (fmt == "png")
+                    writer.setCompression(6);
+                if (!writer.write(img)) { error = writer.errorString(); break; }
+                bytes = encoded.data();
+                if (fmt == "jpeg")
+                    bytes = withSegments(bytes, metadataSegments(original, job.path, img.size(), job.metadata));
             }
-            const int rot = ((rotation % 360) + 360) % 360;
-            if (rot)
-                img = img.transformed(QTransform().rotate(rot));
-            if (!crop.isEmpty()) {
-                const QRect r = crop.toAlignedRect().intersected(img.rect());
-                if (r.isEmpty()) { error = tr("The crop is outside the image."); break; }
-                img = img.copy(r);
-            }
-            outSize = img.size();
 
-            QByteArray fmt = writerFormat(target);
-            if (fmt.isEmpty()) fmt = "png";
-            QBuffer encoded;
-            encoded.open(QIODevice::WriteOnly);
-            QImageWriter writer(&encoded, fmt);
-            if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
-                writer.setQuality(quality);
-            if (fmt == "png")
-                writer.setCompression(6);
-            if (!writer.write(img)) { error = writer.errorString(); break; }
-
-            QByteArray bytes = encoded.data();
-            if (fmt == "jpeg")
-                bytes = withJpegMetadata(bytes, original, outSize);
-
-            QSaveFile out(target);
+            QSaveFile out(job.target);
             if (!out.open(QIODevice::WriteOnly)) { error = out.errorString(); break; }
-            if (replace)
-                out.setPermissions(QFileInfo(path).permissions());
+            if (job.replace)
+                out.setPermissions(QFileInfo(job.path).permissions());
             out.write(bytes);
             if (!out.commit()) { error = out.errorString(); break; }
             ok = true;
         } while (false);
 
-        QMetaObject::invokeMethod(qApp, [self, ok, target, error, outSize] {
+        const QString target = job.target;
+        const bool lossless = job.lossless;
+        QMetaObject::invokeMethod(qApp, [self, ok, target, error, kind, lossless] {
             if (!self)
                 return;
             self->m_busy = false;
             emit self->busyChanged();
-            emit self->saved(ok, target, ok ? QString() : error);
+            const QString message = ok ? (lossless ? QStringLiteral("lossless") : QString()) : error;
+            if (kind == 0) emit self->saved(ok, target, message);
+            else if (kind == 1) emit self->rotated(ok, target, message);
+            else emit self->exported(ok, target, message);
         }, Qt::QueuedConnection);
     });
 }

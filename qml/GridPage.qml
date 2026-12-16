@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 import Kuva
 
@@ -97,7 +100,9 @@ Rectangle {
         anchors.leftMargin: Theme.edge - 6
         anchors.rightMargin: Theme.edge - 6
         clip: true
-        model: ImageList.paths
+        // No model while hidden: a hidden GridView still creates its cells, and every cell
+        // would load a thumbnail texture for nothing.
+        model: page.visible ? ImageList.paths : []
         focus: page.open
         keyNavigationEnabled: true
         boundsBehavior: Flickable.StopAtBounds

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 
 #include <QFileSystemWatcher>
@@ -122,4 +125,5 @@ private:
     QHash<QString, int> m_fileRevision;
     QFileSystemWatcher m_watcher;
     QTimer m_rescanTimer;
+    QTimer m_trimTimer;
 };

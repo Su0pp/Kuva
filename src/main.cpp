@@ -1,4 +1,8 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include <QGuiApplication>
+#include <QIcon>
 #include <QImageReader>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
@@ -15,6 +19,8 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("kuva"));
     app.setApplicationDisplayName(QStringLiteral("Kuva"));
     app.setDesktopFileName(QStringLiteral("kuva"));
+    // Wayland docks take the icon from kuva.desktop; this covers X11 and window switchers.
+    app.setWindowIcon(QIcon(QStringLiteral(":/Kuva/kuva.svg")));
     app.setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
 
     // Qt refuses images over 256 MB decoded by default; big panoramas need more.

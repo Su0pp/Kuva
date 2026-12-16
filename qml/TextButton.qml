@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 
 // M3 Expressive text button: "filled" (primary), "tonal" or "text". Squeezes into a

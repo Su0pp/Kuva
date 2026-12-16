@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 import QtQuick.Window
 import Kuva
@@ -57,7 +60,11 @@ Item {
     // crop rect in the rotated+flipped image's pixels (null for none).
     readonly property var edit: current.edit
     function setEdit(e) { current.edit = e }
-    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, crop: null })
+    // `adj` holds colour adjustments (exposure, brightness, contrast, saturation, warmth,
+    // each -100..100), or null for none.
+    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, crop: null, adj: null })
+    // Shows the picture without its colour adjustments (hold to compare).
+    property bool adjustBypass: false
     // While cropping the whole image is shown, with room around it for the handles.
     property bool cropping: false
     readonly property real inset: cropping ? 88 : 0
@@ -257,6 +264,25 @@ Item {
         function matches(key) { return status === Image.Ready && source.toString().indexOf("/" + key + "/") >= 0 }
         function check() { if (matches(owner.want)) owner.front = slot }
         onStatusChanged: check()
+    }
+
+    // Applies a layer's colour adjustments (shaders/adjust.frag) while it has any.
+    component AdjustBox: Item {
+        id: box
+        property Item content
+        readonly property var adj: content && content.edit ? content.edit.adj : null
+        width: view.width
+        height: view.height
+        layer.enabled: adj !== null && adj !== undefined && !view.adjustBypass
+        layer.effect: ShaderEffect {
+            property variant source
+            property real exposure: box.adj ? box.adj.exposure / 100 : 0
+            property real brightness: box.adj ? box.adj.brightness / 100 : 0
+            property real contrast: box.adj ? box.adj.contrast / 100 : 0
+            property real saturation: box.adj ? box.adj.saturation / 100 : 0
+            property real warmth: box.adj ? box.adj.warmth / 100 : 0
+            fragmentShader: "qrc:/Kuva/adjust.frag.qsb"
+        }
     }
 
     component Layer: Item {
@@ -628,8 +654,11 @@ Item {
         }
     }
 
-    Layer { id: layerA }
-    Layer { id: layerB }
+    // Each layer sits in a box the size of the view. Colour adjustments are applied to the
+    // box, so the shader's texture is what's on screen however far the image is zoomed,
+    // and a layer fading out keeps its own look.
+    AdjustBox { content: layerA; Layer { id: layerA } }
+    AdjustBox { content: layerB; Layer { id: layerB } }
 
     // ---- Input ----
 

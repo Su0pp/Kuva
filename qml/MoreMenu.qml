@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 import Kuva
 
@@ -39,6 +42,10 @@ Item {
         { id: "slideshow", icon: Icons.slideshow, text: qsTr("Slideshow"), hint: "F5" },
         { id: "compare", icon: Icons.compare, text: qsTr("Compare"), hint: "K" },
         { id: "wallpaper", icon: Icons.wallpaper, text: qsTr("Set as wallpaper"), hint: "", more: monitors.length > 1 },
+        { id: "-" },
+        { id: "rotateRight", icon: Icons.rotate_right, text: qsTr("Rotate right"), hint: "Ctrl+R" },
+        { id: "rotateLeft", icon: Icons.rotate_left, text: qsTr("Rotate left"), hint: "Ctrl+Shift+R" },
+        { id: "export", icon: Icons.export_icon, text: qsTr("Export…"), hint: "Ctrl+Shift+E" },
         { id: "-" },
         { id: "copyImage", icon: Icons.copy_image, text: qsTr("Copy image"), hint: "Ctrl+C" },
         { id: "copyPath", icon: Icons.link, text: qsTr("Copy path"), hint: "Ctrl+Shift+C" },

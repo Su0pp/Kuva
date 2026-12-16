@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import QtQuick
+import Kuva
+
+// Colour adjustments in edit mode: a slider each for exposure, brightness, contrast,
+// saturation and warmth, from -100 to 100. The viewer shows them as you drag.
+Rectangle {
+    id: pane
+    // The current adjustments ({ exposure, … }) or null for none.
+    property var adj: null
+    // True while the compare button is held: show the original colours.
+    readonly property bool comparing: compareButton.pressed
+    signal adjusted(string key, real value)
+    signal released()
+    signal resetRequested()
+    signal closeRequested()
+
+    color: Theme.bg
+    readonly property var items: [
+        { key: "exposure", name: qsTr("Exposure"), icon: Icons.exposure },
+        { key: "brightness", name: qsTr("Brightness"), icon: Icons.sun },
+        { key: "contrast", name: qsTr("Contrast"), icon: Icons.contrast },
+        { key: "saturation", name: qsTr("Saturation"), icon: Icons.saturation },
+        { key: "warmth", name: qsTr("Warmth"), icon: Icons.warmth }
+    ]
+    function valueOf(key) { return adj && adj[key] !== undefined ? adj[key] : 0 }
+    function signedText(v) { v = Math.round(v); return v > 0 ? "+" + v : v.toString() }
+
+    // Left edge line
+    Rectangle { width: 1; height: parent.height; color: Theme.outlineDim }
+    // Clicks on the pane stay on the pane.
+    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onWheel: (w) => w.accepted = true }
+
+    Item {
+        id: header
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: 64
+        Text {
+            anchors.left: parent.left
+            anchors.leftMargin: 20
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("Adjust")
+            color: Theme.text
+            font.family: Theme.font
+            font.pixelSize: Theme.textHeadline - 4
+            font.weight: Font.Medium
+        }
+        IconButton {
+            anchors.right: parent.right
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            icon: Icons.close
+            tip: qsTr("Close (A)")
+            tipBelow: true
+            onClicked: pane.closeRequested()
+        }
+    }
+
+    Flickable {
+        id: flick
+        anchors.top: header.bottom
+        anchors.topMargin: 0
+        anchors.bottom: footer.top
+        anchors.bottomMargin: 8
+        x: 12
+        width: parent.width - 24
+        contentHeight: col.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        interactive: contentHeight > height
+
+        Column {
+            id: col
+            width: flick.width
+            spacing: 8
+
+            Repeater {
+                model: pane.items
+                delegate: Rectangle {
+                    id: card
+                    required property var modelData
+                    readonly property real value: pane.valueOf(modelData.key)
+                    width: col.width
+                    height: 92
+                    radius: Theme.radiusXL - 8
+                    color: Theme.surface
+
+                    Row {
+                        x: 16; y: 14
+                        spacing: 8
+                        Icon {
+                            path: card.modelData.icon
+                            size: 18
+                            color: card.value !== 0 ? Theme.blue : Theme.textDim
+                            anchors.verticalCenter: parent.verticalCenter
+                        }
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: card.modelData.name
+                            color: Theme.text
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textBody
+                            font.weight: Font.Medium
+                        }
+                    }
+                    // The value; click it to put this one back to 0.
+                    Rectangle {
+                        id: chip
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        y: 10
+                        height: 28
+                        width: Math.max(44, valueText.implicitWidth + 20)
+                        radius: 14
+                        color: card.value !== 0 ? (chipMouse.containsMouse ? Theme.secondaryContainer : Theme.surfaceHigh) : "transparent"
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
+                        Text {
+                            id: valueText
+                            anchors.centerIn: parent
+                            text: pane.signedText(card.value)
+                            color: card.value !== 0 ? Theme.text : Theme.textDim
+                            font.family: Theme.font
+                            font.pixelSize: Theme.textSmall + 1
+                        }
+                        MouseArea {
+                            id: chipMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: card.value !== 0
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: { pane.adjusted(card.modelData.key, 0); pane.released() }
+                        }
+                        Tooltip { text: qsTr("Reset"); shown: chipMouse.containsMouse; below: true }
+                    }
+                    Slider {
+                        x: 18
+                        y: 50
+                        width: parent.width - 36
+                        from: -100
+                        to: 100
+                        centered: true
+                        value: card.value
+                        valueText: pane.signedText(value)
+                        onMoved: (v) => pane.adjusted(card.modelData.key, v)
+                        onReleased: pane.released()
+                    }
+                }
+            }
+        }
+    }
+
+    Row {
+        id: footer
+        anchors.bottom: parent.bottom
+        anchors.bottomMargin: 16
+        x: 20
+        spacing: 8
+        TextButton {
+            anchors.verticalCenter: parent.verticalCenter
+            kind: "tonal"
+            icon: Icons.reset
+            text: qsTr("Reset")
+            enabled: pane.adj !== null
+            onClicked: pane.resetRequested()
+        }
+        IconButton {
+            id: compareButton
+            anchors.verticalCenter: parent.verticalCenter
+            icon: Icons.compare_hold
+            enabled: pane.adj !== null
+            checked: pressed
+            tip: qsTr("Hold to see the original (\\)")
+        }
+    }
+}

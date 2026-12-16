@@ -1,12 +1,24 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #pragma once
 
 #include <QObject>
 #include <QQmlEngine>
 #include <QRectF>
+#include <QVariantList>
+#include <QVariantMap>
 
-// Applies edits (rotate, flip, crop) to the full-resolution file and saves it, in the
-// background. JPEGs keep their EXIF/XMP (orientation reset, thumbnail dropped) and
-// colour profile; other formats keep their colour profile.
+// Applies edits to the full-resolution file and writes the result, in the background:
+// saving (over the original or as a copy), lossless JPEG rotation, and exporting.
+//
+// Edits are always: mirror the upright image in its own axes (flipH/flipV), turn it
+// `rotation` degrees clockwise (any multiple of 90), then crop (in the result's pixels;
+// empty for none). Colour adjustments (see adjust.h) come last; they need re-encoding.
+//
+// Metadata: JPEG output keeps the source's EXIF (orientation reset, stale thumbnail
+// dropped, size updated) and XMP, unless asked to remove the location or everything.
+// Colour profiles are always kept.
 class Editor : public QObject
 {
     Q_OBJECT
@@ -24,19 +36,39 @@ public:
     Q_INVOKABLE bool canReplace(const QString &path) const;
     // The name "Save a copy" would use, e.g. "photo-edited.jpg".
     Q_INVOKABLE QString copyPath(const QString &path) const;
-    // flipH/flipV mirror the upright image in its own axes, then it turns `rotation` degrees
-    // clockwise (any multiple of 90); crop is in the result's pixels, empty for none.
-    // Emits saved() when done.
+    // A JPEG Kuva can rotate and flip without re-encoding?
+    Q_INVOKABLE bool isLosslessJpeg(const QString &path) const;
+
+    // Save the edits. A JPEG with only rotate/flip edits is saved losslessly: only its
+    // orientation tag changes. Emits saved().
     Q_INVOKABLE void save(const QString &path, int rotation, bool flipH, bool flipV,
-                          const QRectF &crop, bool replace);
+                          const QRectF &crop, const QVariantMap &adjust, bool replace);
+
+    // Rotate/flip a JPEG in place without re-encoding. Emits rotated().
+    Q_INVOKABLE void rotateLossless(const QString &path, int rotation, bool flipH, bool flipV);
+
+    // Formats Kuva can export to: [{ id: "jpeg", label: "JPEG", ext: "jpg", lossy: true }, …]
+    Q_INVOKABLE QVariantList exportFormats() const;
+
+    // Export with options: path, target, format, longest (0 = original size), quality,
+    // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, crop (rect), adjust (map).
+    // Emits exported().
+    Q_INVOKABLE void exportImage(const QVariantMap &options);
+
     Q_INVOKABLE void copyText(const QString &text) const;
+    Q_INVOKABLE bool fileExists(const QString &path) const;
 
 signals:
     void busyChanged();
     void qualityChanged();
     void saved(bool ok, const QString &path, const QString &message);
+    void rotated(bool ok, const QString &path, const QString &message);
+    void exported(bool ok, const QString &path, const QString &message);
 
 private:
+    struct Job;
+    void start(const Job &job, int kind);
+
     bool m_busy = false;
     int m_quality = 95;
 };

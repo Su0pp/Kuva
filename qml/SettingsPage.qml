@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 import Kuva
 
@@ -356,12 +359,12 @@ Item {
                 Row {
                     anchors.horizontalCenter: parent.horizontalCenter
                     spacing: 10
-                    ExpressiveShape {
+                    Image {
                         width: 28; height: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        color: Theme.primaryContainer
-                        lobesA: 9; depthA: 0.08
-                        Icon { anchors.centerIn: parent; path: Icons.image; size: 16; color: Theme.primaryContainerText }
+                        source: "kuva.svg"
+                        sourceSize: Qt.size(56, 56)
+                        smooth: true
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter

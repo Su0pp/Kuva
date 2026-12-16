@@ -1,6 +1,13 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "imagelist.h"
 
 #include "exif.h"
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include "bigimages.h"
 
 #include <QDir>
@@ -117,6 +124,18 @@ ImageList::ImageList(QObject *parent)
     QSettings settings(QStringLiteral("kuva"), QStringLiteral("kuva"));
     m_sortKey = std::clamp(settings.value(QStringLiteral("browse/sortKey"), 0).toInt(), 0, 3);
     m_sortAscending = settings.value(QStringLiteral("browse/sortAscending"), true).toBool();
+
+    // After the image changes and the old one's pixels are freed, hand the freed memory
+    // back to the system: glibc otherwise keeps large freed blocks, and Kuva looks as big
+    // as the largest image it has shown.
+    m_trimTimer.setSingleShot(true);
+    m_trimTimer.setInterval(2000);
+    connect(&m_trimTimer, &QTimer::timeout, this, [] {
+#ifdef __GLIBC__
+        malloc_trim(0);
+#endif
+    });
+    connect(this, &ImageList::currentChanged, &m_trimTimer, qOverload<>(&QTimer::start));
 
     m_rescanTimer.setSingleShot(true);
     m_rescanTimer.setInterval(250);

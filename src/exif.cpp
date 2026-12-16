@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 #include "exif.h"
 
 #include <QDateTime>
@@ -7,6 +10,7 @@
 #include <QtEndian>
 
 #include <cmath>
+#include <cstring>
 #include <functional>
 
 namespace {
@@ -303,6 +307,223 @@ QByteArray jpegExifBlock(const QByteArray &d)
         p += 2 + len;
     }
     return {};
+}
+
+QByteArray tiffBlock(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    const QByteArray d = f.read(f.size() <= 24 * 1024 * 1024 ? f.size() : 8 * 1024 * 1024);
+    QByteArray tiff;
+    if (d.startsWith("\xFF\xD8"))
+        tiff = jpegExifBlock(d);
+    else if (d.startsWith("II*\0") || d.startsWith(QByteArray("MM\0*", 4)))
+        return {}; // a TIFF/RAW file is the EXIF: too big and too specific to carry over
+    else if (d.startsWith("\x89PNG"))
+        tiff = pngExif(d);
+    else if (d.startsWith("RIFF") && d.mid(8, 4) == "WEBP")
+        tiff = webpExif(d);
+    if (tiff.isEmpty())
+        tiff = scanForExif(d);
+    // Keep it only if it fits a JPEG segment.
+    return tiff.size() > 60000 ? QByteArray() : tiff;
+}
+
+QByteArray withoutLocation(QByteArray d)
+{
+    if (d.size() < 8)
+        return d;
+    Tiff t{d};
+    if (d.startsWith("II*\0")) t.le = true;
+    else if (d.startsWith(QByteArray("MM\0*", 4))) t.le = false;
+    else return d;
+    const quint32 ifd0 = t.u32(4);
+    if (!t.ok(ifd0, 2))
+        return d;
+    const int n = t.u16(ifd0);
+    int gpsIndex = -1;
+    quint32 gps = 0;
+    for (int i = 0; i < n; ++i) {
+        if (t.u16(ifd0 + 2 + i * 12) == 0x8825) {
+            gpsIndex = i;
+            gps = t.u32(ifd0 + 2 + i * 12 + 8);
+        }
+    }
+    if (gpsIndex < 0)
+        return d;
+    // Zero the GPS IFD and everything it points to.
+    if (gps) {
+        QList<QPair<qint64, qint64>> spans;
+        walkIfd(t, gps, [&](const Entry &e) {
+            const qint64 bytes = qint64(typeSize(e.type)) * e.count;
+            if (bytes > 4) spans.append({ e.valueOff, bytes });
+        });
+        const int gn = t.u16(gps);
+        spans.append({ gps, 2 + qint64(gn) * 12 + 4 });
+        for (const auto &sp : spans)
+            if (t.ok(sp.first, sp.second))
+                memset(d.data() + sp.first, 0, size_t(sp.second));
+    }
+    // Take the entry out of IFD0: shift the later entries and the next-IFD pointer up.
+    const qint64 entries = ifd0 + 2;
+    const qint64 tailFrom = entries + qint64(gpsIndex + 1) * 12;
+    const qint64 tailLen = qint64(n - gpsIndex - 1) * 12 + 4;
+    if (!t.ok(tailFrom, tailLen))
+        return d;
+    memmove(d.data() + entries + qint64(gpsIndex) * 12, d.constData() + tailFrom, size_t(tailLen));
+    memset(d.data() + entries + qint64(n - 1) * 12 + 4, 0, 12);
+    const quint16 count = quint16(n - 1);
+    auto *p = reinterpret_cast<uchar *>(d.data() + ifd0);
+    if (t.le) qToLittleEndian(count, p); else qToBigEndian(count, p);
+    return d;
+}
+
+// Orientation as (clockwise rotation, mirrored): the shown image is Rot(r) after an
+// optional horizontal mirror of the stored one.
+static const int orientR[9] = { 0, 0, 0, 180, 180, 270, 90, 90, 270 };
+static const bool orientM[9] = { false, false, true, false, true, true, false, true, false };
+
+int composeOrientation(int current, int rotation, bool flipH, bool flipV)
+{
+    if (current < 1 || current > 8) current = 1;
+    int r = orientR[current];
+    bool m = orientM[current];
+    // A horizontal mirror after Rot(r): MirrorH * Rot(r) = Rot(-r) * MirrorH.
+    auto mirrorH = [&] { r = (360 - r) % 360; m = !m; };
+    if (flipH) mirrorH();
+    if (flipV) { mirrorH(); r = (r + 180) % 360; } // MirrorV = Rot(180) * MirrorH
+    r = ((r + rotation) % 360 + 360) % 360;
+    for (int o = 1; o <= 8; ++o)
+        if (orientR[o] == r && orientM[o] == m)
+            return o;
+    return 1;
+}
+
+namespace {
+// Position and length of the JPEG's EXIF APP1 segment (marker included), or -1.
+qsizetype findExifSegment(const QByteArray &d, int *segLen)
+{
+    qsizetype p = 2;
+    while (p + 4 <= d.size() && uchar(d.at(p)) == 0xFF) {
+        const uchar marker = uchar(d.at(p + 1));
+        if (marker == 0xDA || marker == 0xD9)
+            break;
+        const int len = (uchar(d.at(p + 2)) << 8) | uchar(d.at(p + 3));
+        if (marker == 0xE1 && d.mid(p + 4, 6) == QByteArray("Exif\0\0", 6)) {
+            *segLen = 2 + len;
+            return p;
+        }
+        p += 2 + len;
+    }
+    return -1;
+}
+} // namespace
+
+int jpegOrientation(const QByteArray &jpeg)
+{
+    int len = 0;
+    const qsizetype seg = findExifSegment(jpeg, &len);
+    if (seg < 0)
+        return 1;
+    QVariantMap m;
+    parseTiff(jpeg.mid(seg + 10, len - 10), m);
+    const int o = m.value(QStringLiteral("orientation"), 1).toInt();
+    return o >= 1 && o <= 8 ? o : 1;
+}
+
+bool setJpegOrientation(QByteArray &d, int orientation)
+{
+    if (!d.startsWith("\xFF\xD8") || orientation < 1 || orientation > 8)
+        return false;
+    int segLen = 0;
+    const qsizetype seg = findExifSegment(d, &segLen);
+    QByteArray tiff;
+    if (seg >= 0) {
+        tiff = d.mid(seg + 10, segLen - 10);
+        Tiff t{tiff};
+        t.le = tiff.startsWith("II");
+        const quint32 ifd0 = t.u32(4);
+        bool done = false;
+        walkIfd(t, ifd0, [&](const Entry &e) {
+            if (e.tag == 0x0112 && e.type == 3 && !done) {
+                auto *p = reinterpret_cast<uchar *>(tiff.data() + e.valueOff);
+                if (t.le) qToLittleEndian(quint16(orientation), p); else qToBigEndian(quint16(orientation), p);
+                done = true;
+            }
+        });
+        if (!done) {
+            // No orientation tag: write a new IFD0 at the end with the tag added (in tag
+            // order). Values stored elsewhere keep their offsets, so nothing else moves.
+            if (!t.ok(ifd0, 2))
+                return false;
+            const int n = t.u16(ifd0);
+            if (!t.ok(ifd0 + 2, qint64(n) * 12 + 4))
+                return false;
+            QList<QByteArray> entries;
+            for (int i = 0; i < n; ++i)
+                entries << tiff.mid(ifd0 + 2 + i * 12, 12);
+            QByteArray mine(12, '\0');
+            auto *mp = reinterpret_cast<uchar *>(mine.data());
+            auto put16 = [&](uchar *p, quint16 v) { if (t.le) qToLittleEndian(v, p); else qToBigEndian(v, p); };
+            auto put32 = [&](uchar *p, quint32 v) { if (t.le) qToLittleEndian(v, p); else qToBigEndian(v, p); };
+            put16(mp, 0x0112); put16(mp + 2, 3); put32(mp + 4, 1); put16(mp + 8, quint16(orientation));
+            int at = 0;
+            while (at < entries.size()) {
+                const auto *ep = reinterpret_cast<const uchar *>(entries.at(at).constData());
+                const quint16 tag = t.le ? qFromLittleEndian<quint16>(ep) : qFromBigEndian<quint16>(ep);
+                if (tag > 0x0112) break;
+                ++at;
+            }
+            entries.insert(at, mine);
+            const quint32 next = t.u32(ifd0 + 2 + n * 12);
+            if (tiff.size() % 2) tiff.append('\0');
+            const quint32 newIfd = quint32(tiff.size());
+            QByteArray ifd(2 + entries.size() * 12 + 4, '\0');
+            auto *ip = reinterpret_cast<uchar *>(ifd.data());
+            put16(ip, quint16(entries.size()));
+            for (int i = 0; i < entries.size(); ++i)
+                memcpy(ifd.data() + 2 + i * 12, entries.at(i).constData(), 12);
+            put32(ip + 2 + entries.size() * 12, next);
+            tiff.append(ifd);
+            put32(reinterpret_cast<uchar *>(tiff.data() + 4), newIfd);
+        }
+    } else {
+        // No EXIF at all: a minimal block with the orientation and the tags the EXIF spec
+        // requires in IFD0 for JPEGs (72 dpi resolution, centred chroma positioning).
+        auto le16 = [](QByteArray &b, quint16 v) { b.append(char(v & 0xFF)).append(char(v >> 8)); };
+        auto le32 = [](QByteArray &b, quint32 v) { for (int i = 0; i < 4; ++i) b.append(char((v >> (8 * i)) & 0xFF)); };
+        const int count = 5;
+        const quint32 ifdEnd = 8 + 2 + count * 12 + 4;   // where the two rationals go
+        tiff = QByteArray("II*\0", 4);
+        le32(tiff, 8);
+        le16(tiff, count);
+        auto shortTag = [&](quint16 tag, quint16 v) { le16(tiff, tag); le16(tiff, 3); le32(tiff, 1); le16(tiff, v); le16(tiff, 0); };
+        auto rationalTag = [&](quint16 tag, quint32 off) { le16(tiff, tag); le16(tiff, 5); le32(tiff, 1); le32(tiff, off); };
+        shortTag(0x0112, quint16(orientation));
+        rationalTag(0x011A, ifdEnd);
+        rationalTag(0x011B, ifdEnd + 8);
+        shortTag(0x0128, 2);   // inches
+        shortTag(0x0213, 1);   // centred
+        le32(tiff, 0);         // no next IFD
+        le32(tiff, 72); le32(tiff, 1);
+        le32(tiff, 72); le32(tiff, 1);
+    }
+    const QByteArray body = QByteArray("Exif\0\0", 6) + tiff;
+    if (body.size() + 2 > 0xFFFF)
+        return false;
+    QByteArray segment("\xFF\xE1", 2);
+    segment.append(char((body.size() + 2) >> 8)).append(char((body.size() + 2) & 0xFF)).append(body);
+    if (seg >= 0) {
+        d.replace(seg, segLen, segment);
+    } else {
+        // After SOI, and after a JFIF APP0 if there is one.
+        qsizetype at = 2;
+        if (d.size() > 6 && uchar(d.at(2)) == 0xFF && uchar(d.at(3)) == 0xE0)
+            at = 4 + ((uchar(d.at(4)) << 8) | uchar(d.at(5)));
+        d.insert(at, segment);
+    }
+    return true;
 }
 
 QVariantMap read(const QString &path)

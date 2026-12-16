@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Kuva contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 import QtQuick
 
 // Shown when no image is open. Reacts when a file is dragged over the window.
@@ -26,7 +29,9 @@ Item {
                 Behavior on morph { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
                 Behavior on scale { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
                 Behavior on color { ColorAnimation { duration: Theme.medium } }
-                NumberAnimation on spin { from: 0; to: 360; duration: 40000; loops: Animation.Infinite; running: root.visible }
+                // Turns only while a file is dragged over the window: an endless animation
+                // would redraw the window every frame while nothing is open.
+                NumberAnimation on spin { from: 0; to: 360; duration: 6000; loops: Animation.Infinite; running: root.visible && root.dropping }
             }
             Icon {
                 anchors.centerIn: parent
