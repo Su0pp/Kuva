@@ -70,7 +70,7 @@ Window {
 
     // ---- Settings (see SettingsPage) ----
     function boolSetting(key, fallback) { return String(Settings.value(key, fallback)) === "true" }
-    // "wallpaper": colours follow shell-new's wallpaper on this monitor; "tokyonight": fixed.
+    // "wallpaper": colours follow NewShell's wallpaper on this monitor; "tokyonight": fixed.
     property string colorMode: String(Settings.value("theme/colors", "wallpaper"))
     onColorModeChanged: Settings.setValue("theme/colors", colorMode)
     property string defaultZoom: String(Settings.value("view/defaultZoom", "fit"))
@@ -187,6 +187,13 @@ Window {
         driver = viewer
         showCompare(0)
     }
+    function comparePair(a, b) {
+        navDirection = 0
+        ImageList.currentIndex = ImageList.paths.indexOf(a)
+        startCompare()
+        comparePath = b
+        showCompare(0)
+    }
     function stopCompare() {
         comparing = false
         comparePath = ""
@@ -268,6 +275,53 @@ Window {
             })
             if (path.substring(0, path.lastIndexOf("/")) === ImageList.folder)
                 ImageList.refresh()
+        }
+    }
+
+    // ---- Batches (the grid's selection) ----
+    Connections {
+        target: Batch
+        function onFinished(r) {
+            const n = r.ok
+            const files = n === 1 ? qsTr("1 file") : qsTr("%1 files").arg(n)
+            const folderName = r.folder ? r.folder.substring(r.folder.lastIndexOf("/") + 1) : ""
+            if (r.kind === "rotate") {
+                if (n > 0) ImageList.filesChanged(r.pairs.map(p => p.to))
+            } else {
+                ImageList.refresh()
+            }
+            if (ImageList.count === 0) closeGrid()
+
+            let text = "", action = "", fn = null
+            switch (r.kind) {
+            case "trash":
+                text = qsTr("Moved %1 to the Trash").arg(files)
+                action = qsTr("Undo"); fn = () => Batch.restore(r.pairs, true)
+                break
+            case "move":
+                text = qsTr("Moved %1 to %2").arg(files).arg(folderName)
+                action = qsTr("Undo"); fn = () => Batch.restore(r.pairs, false)
+                break
+            case "rotate":
+                text = qsTr("Rotated %1").arg(files)
+                action = qsTr("Undo"); fn = () => Batch.rotate(r.pairs.map(p => p.to), -r.degrees)
+                break
+            case "copy":
+            case "export":
+                text = (r.kind === "copy" ? qsTr("Copied %1 to %2") : qsTr("Exported %1 to %2")).arg(files).arg(folderName)
+                action = qsTr("Show"); fn = () => Qt.openUrlExternally("file://" + encodeURI(r.folder))
+                break
+            case "restore": text = qsTr("Put back %1").arg(files); break
+            }
+            if (r.kind === "rotate" && n === 0 && r.failed === 0 && !r.cancelled)
+                text = qsTr("Only JPEGs can be rotated without losing quality")
+            else if (r.failed > 0)
+                text = (n > 0 ? text + "  ·  " : "") + qsTr("%1 failed: %2").arg(r.failed).arg(r.error)
+            else if (r.cancelled)
+                text = n > 0 ? text + "  ·  " + qsTr("stopped") : qsTr("Stopped")
+            else if (r.skipped > 0)
+                text += "  ·  " + qsTr("%1 not JPEG, skipped").arg(r.skipped)
+            toast.show(text, n > 0 ? action : "", n > 0 ? fn : null)
         }
     }
 
@@ -1508,12 +1562,15 @@ Window {
             id: gridPage
             anchors.fill: parent
             onCloseRequested: win.closeGrid()
-            onPicked: (index) => {
+            keysEnabled: !win.overlayOpen
+            onPicked: (path) => {
                 win.navDirection = 0
-                ImageList.currentIndex = index
+                ImageList.currentIndex = ImageList.paths.indexOf(path)
                 win.closeGrid()
             }
-            Keys.onEscapePressed: win.closeGrid()
+            onExportRequested: (paths) => exportPage.showBatch(paths)
+            onCompareRequested: (a, b) => win.comparePair(a, b)
+            onMessage: (text) => toast.show(text)
         }
 
         // ---- Compare controls ----
@@ -1630,7 +1687,8 @@ Window {
             }
             property bool shown: false
             anchors.horizontalCenter: parent.horizontalCenter
-            y: shown ? (strip.opacity > 0.5 ? strip.y : bar.opacity > 0.5 ? bar.y : editBar.opacity > 0.5 ? editBar.y
+            y: shown ? (win.gridOpen ? (gridPage.barShown ? parent.height - gridPage.barHeight - Theme.edge : parent.height - Theme.edge)
+                        : strip.opacity > 0.5 ? strip.y : bar.opacity > 0.5 ? bar.y : editBar.opacity > 0.5 ? editBar.y
                         : slideBar.opacity > 0.5 ? slideBar.y : cmpBar.opacity > 0.5 ? cmpBar.y : parent.height - Theme.edge) - height - 12
                      : parent.height + 8
             width: toastRow.implicitWidth + (toast.actionText !== "" ? 24 : 40)
@@ -1718,7 +1776,8 @@ Window {
         hasEdits: win.editing && win.dirty
         srcW: win.editing && win.dirty ? viewer.imgW : viewer.current.naturalW
         srcH: win.editing && win.dirty ? viewer.imgH : viewer.current.naturalH
-        onCloseRequested: { exportPage.open = false; root.forceActiveFocus() }
+        onCloseRequested: { exportPage.open = false; if (win.gridOpen) gridPage.focusGrid(); else root.forceActiveFocus() }
+        onBatchRequested: (paths, o) => { exportPage.closeRequested(); Batch.exportAll(paths, o) }
         onExportRequested: (o) => {
             const e = viewer.edit
             if (o.applyEdits) {
@@ -1757,7 +1816,6 @@ Window {
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.gridOpen)); sequence: "Escape"; onActivated: win.closeGrid() }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open && !win.reading)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
@@ -1802,7 +1860,7 @@ Window {
     Shortcut { enabled: !win.overlayOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
     Shortcut { enabled: !win.exportOpen; sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
     Shortcut { enabled: win.exportOpen; sequence: "Escape"; onActivated: exportPage.closeRequested() }
-    Shortcut { enabled: !win.overlayOpen && !win.slideshow && !win.comparing; sequence: "Ctrl+Shift+E"; onActivated: win.openExport() }
+    Shortcut { enabled: !win.overlayOpen && !win.slideshow && !win.comparing && !win.gridOpen; sequence: "Ctrl+Shift+E"; onActivated: win.openExport() }
     Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+R"; onActivated: win.quickRotate(90) }
     Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+Shift+R"; onActivated: win.quickRotate(-90) }
     Shortcut { enabled: win.settingsOpen; sequence: "Escape"; onActivated: settingsPage.closeRequested() }

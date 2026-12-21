@@ -21,7 +21,7 @@ public:
     Q_INVOKABLE QStringList monitors() const;
 
     // Sets `path` as the wallpaper on `monitor` ("" = every monitor) through hyprpaper
-    // (or swww), and records it in shell-new's state file so the shell restores it and
+    // (or swww), and records it in NewShell's state file so the shell restores it and
     // apps that follow the wallpaper's colours (Kansio) pick it up.
     // Returns "" on success, or what went wrong.
     Q_INVOKABLE QString setWallpaper(const QString &path, const QString &monitor);

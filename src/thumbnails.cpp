@@ -4,6 +4,7 @@
 #include "thumbnails.h"
 
 #include "bigimages.h"
+#include "scaledload.h"
 
 #include <QAtomicInt>
 #include <QCryptographicHash>
@@ -46,7 +47,7 @@ QImage makeThumbnail(const QString &path, int px)
     if (size.isValid()) {
         if (reader.transformation() & QImageIOHandler::TransformationRotate90)
             size.transpose();
-        if (std::max(size.width(), size.height()) > px) {
+        if (std::max(size.width(), size.height()) > px && scalesWhileLoading(reader)) {
             QSize scaled = size.scaled(px, px, Qt::KeepAspectRatio);
             // setScaledSize is applied before the EXIF rotation.
             if (reader.transformation() & QImageIOHandler::TransformationRotate90)
@@ -57,6 +58,9 @@ QImage makeThumbnail(const QString &path, int px)
     QImage img = reader.read();
     if (img.isNull())
         return {};
+    // Full colour before scaling: smooth scaling garbles some images with a colour table.
+    if (img.depth() <= 8 && !img.isGrayscale())
+        img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
     if (std::max(img.width(), img.height()) > px)
         img = img.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
     return img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
@@ -120,6 +124,14 @@ QImage Thumbnails::get(const QString &path, int size)
     if (std::max(img.width(), img.height()) >= flavorPx || fi.size() > 512 * 1024)
         saveAtomically(img, file, uri, mtime);
     return img;
+}
+
+void Thumbnails::forget(const QString &path)
+{
+    const QByteArray uri = QUrl::fromLocalFile(QFileInfo(path).absoluteFilePath()).toEncoded();
+    const QString hash = QString::fromLatin1(QCryptographicHash::hash(uri, QCryptographicHash::Md5).toHex());
+    for (const char *flavor : { "normal", "large", "x-large", "xx-large", "fail/kuva" })
+        QFile::remove(cacheRoot() + QLatin1Char('/') + QLatin1String(flavor) + QLatin1Char('/') + hash + QStringLiteral(".png"));
 }
 
 // ---------------------------------------------------------------- provider

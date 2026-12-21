@@ -193,7 +193,7 @@ Item {
                     subtitle: page.app.colorMode === "tokyonight" ? qsTr("Tokyo Night")
                             : ColorScheme.busy ? qsTr("Reading the wallpaper…")
                             : ColorScheme.fromWallpaper
-                              ? qsTr("From %1").arg(ColorScheme.wallpaper !== "" ? ColorScheme.wallpaper.substring(ColorScheme.wallpaper.lastIndexOf("/") + 1) : qsTr("shell-new"))
+                              ? qsTr("From %1").arg(ColorScheme.wallpaper !== "" ? ColorScheme.wallpaper.substring(ColorScheme.wallpaper.lastIndexOf("/") + 1) : qsTr("NewShell"))
                               : qsTr("No wallpaper found, so Tokyo Night")
                     Rectangle {
                         anchors.verticalCenter: parent.verticalCenter

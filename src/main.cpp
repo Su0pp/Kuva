@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Kuva contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QIcon>
 #include <QImageReader>
@@ -23,6 +24,13 @@ int main(int argc, char *argv[])
     app.setWindowIcon(QIcon(QStringLiteral(":/Kuva/kuva.svg")));
     app.setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
 
+    QCommandLineParser cli;
+    cli.setApplicationDescription(QStringLiteral("An image viewer"));
+    cli.addHelpOption();
+    cli.addVersionOption();
+    cli.addPositionalArgument(QStringLiteral("file"), QStringLiteral("An image, or a folder of images."), QStringLiteral("[file]"));
+    cli.process(app);
+
     // Qt refuses images over 256 MB decoded by default; big panoramas need more.
     QImageReader::setAllocationLimit(2048);
 
@@ -36,7 +44,7 @@ int main(int argc, char *argv[])
     engine.addImportPath(QStringLiteral("qrc:/"));
     engine.load(QUrl(QStringLiteral("qrc:/Kuva/Main.qml")));
 
-    const QStringList args = app.arguments().mid(1);
+    const QStringList args = cli.positionalArguments();
     if (!args.isEmpty()) {
         const int typeId = qmlTypeId("Kuva", 1, 0, "ImageList");
         auto *list = engine.singletonInstance<ImageList *>(typeId);

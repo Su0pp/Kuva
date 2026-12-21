@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "colorscheme.h"
+#include "scaledload.h"
+#include "shellstate.h"
 
 #include <QDir>
 #include <QFile>
@@ -125,7 +127,7 @@ QColor decodeFrame(const QString &path)
     QImageReader reader(path);
     reader.setAutoTransform(true);
     const QSize size = reader.size();
-    if (size.isValid() && size.width() > 0)
+    if (size.isValid() && size.width() > 0 && scalesWhileLoading(reader))
         reader.setScaledSize(size.scaled(160, 160, Qt::KeepAspectRatio));
     QImage img = reader.read();
     if (img.isNull()) {
@@ -174,9 +176,7 @@ ColorScheme::ColorScheme(QObject *parent) : QObject(parent)
 
 QString ColorScheme::stateDir() const
 {
-    QString base = qEnvironmentVariable("XDG_STATE_HOME");
-    if (base.isEmpty()) base = QDir::homePath() + QStringLiteral("/.local/state");
-    return base + QStringLiteral("/shell-new");
+    return ShellState::dir();
 }
 
 void ColorScheme::setMode(const QString &mode)
@@ -198,7 +198,7 @@ void ColorScheme::setScreenName(const QString &name)
 
 void ColorScheme::refresh()
 {
-    // Keep an eye on shell-new's state folder (or where it will appear).
+    // Keep an eye on NewShell's state folder (or where it will appear).
     const QString dir = stateDir();
     const QStringList watched = m_watch.directories() + m_watch.files();
     if (!watched.isEmpty()) m_watch.removePaths(watched);
@@ -206,6 +206,9 @@ void ColorScheme::refresh()
     for (QString d = dir; !d.isEmpty() && d != QLatin1String("/"); d = QFileInfo(d).path()) {
         if (QFileInfo(d).isDir()) { paths << d; break; }
     }
+    // Still on the folder's old name: notice when NewShell moves it to the new one.
+    if (dir.endsWith(QLatin1String("/shell-new")) && !paths.contains(ShellState::root()))
+        paths << ShellState::root();
     for (const char *f : { "/wallpapers", "/palette.json" })
         if (QFileInfo::exists(dir + QLatin1String(f))) paths << dir + QLatin1String(f);
     if (!paths.isEmpty()) m_watch.addPaths(paths);
@@ -224,7 +227,7 @@ void ColorScheme::findWallpaper()
 {
     const QString dir = stateDir();
 
-    // A colour shell-new picked itself wins, so the two always match.
+    // A colour the shell picked itself wins, so the two always match.
     QFile pj(dir + QStringLiteral("/palette.json"));
     if (pj.open(QIODevice::ReadOnly)) {
         const QJsonObject o = QJsonDocument::fromJson(pj.readAll()).object();
@@ -255,7 +258,7 @@ void ColorScheme::findWallpaper()
         if (!pick.isEmpty()) { useWallpaper(pick); return; }
     }
 
-    // Not set through shell-new: ask hyprpaper.
+    // Not set through NewShell: ask hyprpaper.
     auto *p = new QProcess(this);
     const int gen = m_generation;
     connect(p, &QProcess::finished, this, [this, p, gen]() {

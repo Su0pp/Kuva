@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.11.0 LANGUAGES CXX)
+project(kuva VERSION 0.12.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,9 @@ qt_add_executable(kuva
     src/adjust.h src/adjust.cpp
     src/markup.h src/markup.cpp
     src/ocr.h src/ocr.cpp
+    src/batch.h src/batch.cpp
+    src/imagestats.h src/imagestats.cpp
+    src/shellstate.h src/scaledload.h
     src/actions.h src/actions.cpp
     src/colorscheme.h src/colorscheme.cpp
     src/bigimages.h src/bigimages.cpp

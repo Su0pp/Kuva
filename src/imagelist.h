@@ -39,7 +39,7 @@ class ImageList : public QObject
     // EXIF and file details for the current image (see Exif::read), plus modified, folder.
     Q_PROPERTY(QVariantMap details READ details NOTIFY currentChanged)
     // Bumped when a file is rewritten in place, so cached images and thumbnails reload.
-    Q_PROPERTY(int revision READ revision NOTIFY listChanged)
+    Q_PROPERTY(int revision READ revision NOTIFY revisionChanged)
     // Settings: go round from the last image to the first (and back), and list images
     // whose names start with a dot.
     Q_PROPERTY(bool wrap MEMBER m_wrap NOTIFY optionsChanged)
@@ -66,6 +66,8 @@ public:
     void setShowHidden(bool on);
     // The current file changed on disk (e.g. after saving edits over it): reload it.
     Q_INVOKABLE void reloadCurrent();
+    // These files were rewritten in place: reload them and their thumbnails.
+    Q_INVOKABLE void filesChanged(const QStringList &paths);
     // Re-read the folder now (after deleting or restoring a file), keeping the current one.
     Q_INVOKABLE void refresh() { if (!m_folder.isEmpty()) rescan(currentPath()); }
     int sortKey() const { return m_sortKey; }
@@ -92,6 +94,7 @@ public:
 
 signals:
     void listChanged();
+    void revisionChanged();
     void currentChanged();
     void sortChanged();
     void optionsChanged();

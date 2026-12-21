@@ -18,6 +18,18 @@ Rectangle {
     readonly property var d: ImageList.details
     readonly property var info: ImageList.currentInfo
 
+    // Only measured while someone is looking.
+    Binding { target: ImageStats; property: "path"; value: pane.visible ? ImageList.currentPath : "" }
+    Connections { target: ImageList; function onRevisionChanged() { if (pane.visible) ImageStats.refresh() } }
+    readonly property bool measured: ImageStats.ready
+    function profileText() {
+        if (!measured) return "…"
+        if (ImageStats.profile !== "") return ImageStats.profile
+        // No profile inside: what the camera noted, or what every viewer then assumes.
+        const noted = d.colorSpace || ""
+        return noted === "sRGB" || noted === "Adobe RGB" ? noted : qsTr("sRGB (no profile)")
+    }
+
     function has(key) { return d[key] !== undefined && d[key] !== "" }
     function dateText(iso) {
         if (!iso) return ""
@@ -202,6 +214,54 @@ Rectangle {
             }
 
             Card {
+                visible: ImageStats.histogram.length === 3
+                title: qsTr("Histogram")
+                icon: Icons.histogram
+                Canvas {
+                    id: histogram
+                    width: parent.width
+                    height: 96
+                    // The last one stays, dimmed, until the next is ready.
+                    opacity: pane.measured ? 1 : 0.35
+                    Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+                    readonly property var channels: ImageStats.histogram
+                    readonly property var inks: [Theme.red, Theme.green, Theme.blue]
+                    onChannelsChanged: requestPaint()
+                    onInksChanged: requestPaint()
+                    onWidthChanged: requestPaint()
+                    onPaint: {
+                        const ctx = getContext("2d")
+                        ctx.reset()
+                        if (channels.length !== 3) return
+                        const h = height - 1
+                        ctx.fillStyle = Theme.outlineDim
+                        ctx.fillRect(0, h, width, 1)
+                        // Overlaps add up towards white.
+                        ctx.globalCompositeOperation = "lighter"
+                        for (let c = 0; c < 3; ++c) {
+                            const v = channels[c], n = v.length
+                            ctx.beginPath()
+                            ctx.moveTo(0, h)
+                            for (let i = 0; i < n; ++i) ctx.lineTo(i * width / (n - 1), h - v[i] * (h - 4))
+                            ctx.lineTo(width, h)
+                            ctx.closePath()
+                            ctx.fillStyle = Qt.rgba(inks[c].r, inks[c].g, inks[c].b, 0.42)
+                            ctx.fill()
+                        }
+                        ctx.globalCompositeOperation = "source-over"
+                        ctx.lineWidth = 1.2
+                        for (let c = 0; c < 3; ++c) {
+                            const v = channels[c], n = v.length
+                            ctx.beginPath()
+                            for (let i = 0; i < n; ++i) ctx.lineTo(i * width / (n - 1), h - v[i] * (h - 4))
+                            ctx.strokeStyle = Qt.rgba(inks[c].r, inks[c].g, inks[c].b, 0.9)
+                            ctx.stroke()
+                        }
+                    }
+                }
+            }
+
+            Card {
                 visible: pane.has("taken") || pane.has("aperture") || pane.has("exposure") || pane.has("iso") || pane.has("focal")
                 title: qsTr("Shot")
                 icon: Icons.shutter
@@ -262,9 +322,10 @@ Rectangle {
             Card {
                 title: qsTr("More")
                 icon: Icons.palette
-                InfoRow { label: qsTr("Colour space"); value: pane.d.colorSpace || "" }
-                InfoRow { label: qsTr("Bit depth"); value: pane.d.depth > 0 ? pane.d.depth + " " + qsTr("bits per pixel") : "" }
-                InfoRow { label: qsTr("Transparency"); value: pane.info.alpha === undefined ? "" : pane.info.alpha ? qsTr("Yes") : qsTr("No") }
+                InfoRow { label: qsTr("Colour profile"); value: pane.info.vector ? "" : pane.profileText() }
+                InfoRow { label: qsTr("Bit depth"); value: pane.measured ? ImageStats.depth : pane.info.vector || pane.info.raw ? "" : "…" }
+                // Only "yes" if some pixel really is see-through, not because the format could.
+                InfoRow { label: qsTr("Transparency"); value: !pane.measured ? "…" : ImageStats.transparent ? qsTr("Yes") : qsTr("No") }
                 InfoRow { label: qsTr("Artist"); value: pane.d.artist || "" }
                 InfoRow { label: qsTr("Copyright"); value: pane.d.copyright || "" }
             }

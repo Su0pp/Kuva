@@ -17,6 +17,8 @@ public:
     // A thumbnail at least `size` px on its longer side where the image is that big
     // (null image if the file can't be read). Safe to call from any thread.
     static QImage get(const QString &path, int size);
+    // Drops the cached thumbnails of a file that was just rewritten.
+    static void forget(const QString &path);
 };
 
 class ThumbnailProvider : public QQuickAsyncImageProvider

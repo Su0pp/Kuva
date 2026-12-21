@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "actions.h"
+#include "shellstate.h"
 
 #include <QClipboard>
 #include <QDir>
@@ -42,14 +43,10 @@ QString run(const QString &program, const QStringList &args, bool *ok = nullptr)
     return QString::fromUtf8(p.readAll()).trimmed();
 }
 
-// Keeps shell-new's restore file in step: "MON|/path" lines, "" monitor = every monitor.
+// Keeps NewShell's restore file in step: "MON|/path" lines, "" monitor = every monitor.
 void recordForShell(const QString &path, const QString &monitor)
 {
-    // $XDG_STATE_HOME (Qt only knows it from 6.7 on).
-    QString state = qEnvironmentVariable("XDG_STATE_HOME");
-    if (state.isEmpty())
-        state = QDir::homePath() + QStringLiteral("/.local/state");
-    const QString dir = state + QStringLiteral("/shell-new");
+    const QString dir = ShellState::dir();
     QDir().mkpath(dir);
     const QString file = dir + QStringLiteral("/wallpapers");
 
@@ -77,7 +74,7 @@ void recordForShell(const QString &path, const QString &monitor)
 QStringList Actions::monitors() const
 {
     QStringList names;
-    // Hyprland's own names first: they are what hyprpaper and shell-new expect.
+    // Hyprland's own names first: they are what hyprpaper and NewShell expect.
     if (!QStandardPaths::findExecutable(QStringLiteral("hyprctl")).isEmpty()) {
         bool ok = false;
         const QString out = run(QStringLiteral("hyprctl"), {QStringLiteral("monitors"), QStringLiteral("-j")}, &ok);

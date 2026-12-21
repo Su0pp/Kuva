@@ -7,6 +7,8 @@ import Kuva
 
 // Export (Ctrl+Shift+E): another format, a smaller size, a quality, and how much metadata
 // goes along. Uses the current edits when there are any. Choices are remembered.
+// showBatch() does the same for many files at once: they share the choices, and the name
+// field becomes what is added to each name.
 Item {
     id: page
     property bool open: false
@@ -17,6 +19,9 @@ Item {
     property bool hasEdits: false
     signal closeRequested()
     signal exportRequested(var options)
+    signal batchRequested(var paths, var options)
+    property var batch: []
+    readonly property bool many: batch.length > 0
 
     visible: card.opacity > 0
 
@@ -34,6 +39,11 @@ Item {
     // Until you type a name: the original's, plus "-export" when it would land on the original.
     function suggestName() {
         if (nameTouched || !open || !current) return
+        if (many) {
+            baseName = folder === ImageList.folder ? "-export" : ""
+            nameField.text = baseName
+            return
+        }
         const plain = folder + "/" + stem + "." + current.ext
         baseName = plain === ImageList.currentPath ? stem + "-export" : stem
         nameField.text = baseName
@@ -51,13 +61,19 @@ Item {
     readonly property int outH: Math.round(srcH * scale)
     readonly property string fileName: baseName + "." + current.ext
     readonly property string target: folder + "/" + fileName
-    readonly property bool overwrites: open && Editor.fileExists(target)
-    readonly property bool overwritesSource: target === ImageList.currentPath
+    readonly property bool overwrites: open && !many && Editor.fileExists(target)
+    readonly property bool overwritesSource: !many && target === ImageList.currentPath
+    readonly property bool nameOk: many ? baseName.indexOf("/") < 0 : baseName.trim() !== "" && !overwritesSource
 
-    function show() {
-        const p = ImageList.currentPath
+    function showBatch(paths) {
+        if (paths.length === 0) return
+        prepare(paths[0], paths)
+    }
+    function show() { prepare(ImageList.currentPath, []) }
+    function prepare(p, paths) {
+        batch = paths
         folder = p.substring(0, p.lastIndexOf("/"))
-        const name = ImageList.currentName
+        const name = p.substring(p.lastIndexOf("/") + 1)
         const dot = name.lastIndexOf(".")
         stem = (dot > 0 ? name.substring(0, dot) : name)
         nameTouched = false
@@ -68,11 +84,16 @@ Item {
         suggestName()
     }
     function doExport() {
-        if (Editor.busy || baseName.trim() === "" || overwritesSource) return
+        if (Editor.busy || Batch.busy || !nameOk) return
         Settings.setValue("export/format", format)
         Settings.setValue("export/longest", longest)
         Settings.setValue("export/quality", quality)
         Settings.setValue("export/metadata", metadata)
+        if (many) {
+            batchRequested(batch, { folder: folder, suffix: baseName, format: current.id, ext: current.ext,
+                                    longest: longest, quality: quality, metadata: metadata })
+            return
+        }
         exportRequested({ path: ImageList.currentPath, target: target, format: current.id,
                           longest: longest, quality: quality, metadata: metadata, applyEdits: applyEdits && hasEdits })
     }
@@ -145,7 +166,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         side: 56
                         radiusPct: 22
-                        path: page.open ? ImageList.currentPath : ""
+                        path: page.open ? (page.many ? page.batch[0] : ImageList.currentPath) : ""
                     }
                     Column {
                         anchors.left: thumb.right
@@ -154,7 +175,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 2
                         Text {
-                            text: qsTr("Export")
+                            text: page.many ? (page.batch.length === 1 ? qsTr("Export 1 image") : qsTr("Export %1 images").arg(page.batch.length)) : qsTr("Export")
                             color: Theme.text
                             font.family: Theme.font
                             font.pixelSize: Theme.textHeadline - 2
@@ -163,7 +184,8 @@ Item {
                         Text {
                             width: parent.width
                             elide: Text.ElideMiddle
-                            text: Math.round(page.srcW) + " × " + Math.round(page.srcH)
+                            text: page.many ? page.current.label + (page.longest > 0 ? "  ·  " + qsTr("at most %1 px").arg(page.longest) : "")
+                                  : Math.round(page.srcW) + " × " + Math.round(page.srcH)
                                   + (page.scale < 1 ? "  →  " + page.outW + " × " + page.outH : "")
                                   + "  ·  " + page.current.label
                             color: Theme.textMuted
@@ -200,7 +222,7 @@ Item {
                         onPicked: (id) => {
                             if (id === -1) {
                                 page.customSize = true
-                                sizeField.text = String(page.longest > 0 ? page.longest : Math.round(Math.max(page.srcW, page.srcH)))
+                                sizeField.text = String(page.longest > 0 ? page.longest : page.many ? 1600 : Math.round(Math.max(page.srcW, page.srcH)))
                                 page.longest = Number(sizeField.text)
                                 sizeField.focusField()
                             } else {
@@ -263,7 +285,7 @@ Item {
                 }
 
                 Item {
-                    visible: page.hasEdits
+                    visible: page.hasEdits && !page.many
                     width: parent.width
                     height: 56
                     Text {
@@ -281,7 +303,7 @@ Item {
                     }
                 }
 
-                Label { text: qsTr("Save as") }
+                Label { text: page.many ? qsTr("Added to each name") : qsTr("Save as") }
                 Row {
                     width: parent.width
                     spacing: 8
@@ -303,7 +325,8 @@ Item {
                 }
                 Note {
                     text: page.folder.replace(/^\/home\/[^/]+/, "~")
-                          + (page.overwritesSource ? "  ·  " + qsTr("That's the original: pick another name or use Replace in edit mode.")
+                          + (page.many ? "/" + page.stem + page.baseName + "." + page.current.ext + "  ·  " + qsTr("Existing files are never replaced: a taken name gets a number.")
+                             : page.overwritesSource ? "  ·  " + qsTr("That's the original: pick another name or use Replace in edit mode.")
                              : page.overwrites ? "  ·  " + qsTr("A file with this name will be replaced.") : "")
                     color: page.overwritesSource || page.overwrites ? Theme.red : Theme.textMuted
                 }
@@ -316,7 +339,7 @@ Item {
                     TextButton {
                         icon: Icons.save
                         text: qsTr("Export")
-                        enabled: page.baseName.trim() !== "" && !page.overwritesSource && !Editor.busy
+                        enabled: page.nameOk && !Editor.busy && !Batch.busy
                         busy: Editor.busy
                         onClicked: page.doExport()
                     }

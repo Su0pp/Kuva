@@ -38,7 +38,7 @@ public:
     // The name "Save a copy" would use, e.g. "photo-edited.jpg".
     Q_INVOKABLE QString copyPath(const QString &path) const;
     // A JPEG Kuva can rotate and flip without re-encoding?
-    Q_INVOKABLE bool isLosslessJpeg(const QString &path) const;
+    Q_INVOKABLE static bool isLosslessJpeg(const QString &path);
 
     // Save the edits. A JPEG with only rotate/flip edits is saved losslessly: only its
     // orientation tag changes. Emits saved().
@@ -57,6 +57,10 @@ public:
     // Emits exported().
     Q_INVOKABLE void exportImage(const QVariantMap &options);
 
+    // The same work done right here (for Batch, on its own threads).
+    static bool exportNow(const QVariantMap &options, QString *error);
+    static bool rotateNow(const QString &path, int rotation, QString *error);
+
     Q_INVOKABLE void copyText(const QString &text) const;
     Q_INVOKABLE bool fileExists(const QString &path) const;
 
@@ -69,6 +73,8 @@ signals:
 
 private:
     struct Job;
+    static Job exportJob(const QVariantMap &options);
+    static bool process(const Job &job, QString *error);
     void start(const Job &job, int kind);
 
     bool m_busy = false;

@@ -337,6 +337,7 @@ void ImageList::reloadCurrent()
     if (p.isEmpty())
         return;
     m_fileRevision[p] = ++m_revision;
+    emit revisionChanged();
     QFileInfo fi(p);
     for (Entry &e : m_entries) {
         if (e.name == fi.fileName()) {
@@ -347,6 +348,21 @@ void ImageList::reloadCurrent()
     updateCurrentInfo();
     emit listChanged();
     emit currentChanged();
+}
+
+void ImageList::filesChanged(const QStringList &paths)
+{
+    ++m_revision;
+    for (const QString &p : paths)
+        m_fileRevision[p] = m_revision;
+    emit revisionChanged();
+    const QString cur = currentPath();
+    rescan(cur);
+    emit listChanged();
+    if (paths.contains(cur)) {
+        updateCurrentInfo();
+        emit currentChanged();
+    }
 }
 
 QString ImageList::currentName() const
@@ -428,13 +444,11 @@ void ImageList::updateCurrentInfo()
     m_size = QLocale().formattedDataSize(fi.size(), 1, QLocale::DataSizeTraditionalFormat);
 
     m_info = headerInfo(p, &m_animated);
-    const QImage::Format fmt = QImageReader(p).imageFormat();
 
     m_details = Exif::read(p);
     m_details.insert(QStringLiteral("modified"), fi.lastModified().toString(Qt::ISODate));
     m_details.insert(QStringLiteral("folder"), fi.absolutePath());
     m_details.insert(QStringLiteral("bytes"), fi.size());
-    m_details.insert(QStringLiteral("depth"), fmt == QImage::Format_Invalid ? 0 : QImage(1, 1, fmt).depth());
 }
 
 QString ImageList::errorFor(const QUrl &url) const

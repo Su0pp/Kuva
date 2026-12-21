@@ -6,6 +6,7 @@
 #include "adjust.h"
 #include "exif.h"
 #include "markup.h"
+#include "thumbnails.h"
 
 #include <QBuffer>
 #include <QClipboard>
@@ -155,7 +156,7 @@ void Editor::copyText(const QString &text) const
     QGuiApplication::clipboard()->setText(text);
 }
 
-bool Editor::isLosslessJpeg(const QString &path) const
+bool Editor::isLosslessJpeg(const QString &path)
 {
     const QString ext = QFileInfo(path).suffix().toLower();
     if (ext != QLatin1String("jpg") && ext != QLatin1String("jpeg") && ext != QLatin1String("jpe")
@@ -236,7 +237,7 @@ void Editor::rotateLossless(const QString &path, int rotation, bool flipH, bool 
     start(job, 1);
 }
 
-void Editor::exportImage(const QVariantMap &o)
+Editor::Job Editor::exportJob(const QVariantMap &o)
 {
     Job job;
     job.path = o.value(QStringLiteral("path")).toString();
@@ -252,7 +253,93 @@ void Editor::exportImage(const QVariantMap &o)
     job.adjust = Adjustments::fromMap(o.value(QStringLiteral("adjust")).toMap());
     job.marks = o.value(QStringLiteral("marks")).toList();
     job.replace = job.target == job.path;
-    start(job, 2);
+    return job;
+}
+
+void Editor::exportImage(const QVariantMap &o)
+{
+    start(exportJob(o), 2);
+}
+
+bool Editor::exportNow(const QVariantMap &o, QString *error)
+{
+    return process(exportJob(o), error);
+}
+
+bool Editor::rotateNow(const QString &path, int rotation, QString *error)
+{
+    Job job;
+    job.path = job.target = path;
+    job.rotation = rotation;
+    job.replace = true;
+    job.lossless = true;
+    return process(job, error);
+}
+
+bool Editor::process(const Job &job, QString *error)
+{
+    QFile in(job.path);
+    if (!in.open(QIODevice::ReadOnly)) { *error = tr("Can't read the original."); return false; }
+    const QByteArray original = in.readAll();
+    in.close();
+
+    QByteArray bytes;
+    if (job.lossless) {
+        // Only the orientation tag changes; the compressed image stays as it is.
+        if (!isJpegData(original)) { *error = tr("Not a JPEG file."); return false; }
+        bytes = original;
+        const int o = Exif::composeOrientation(Exif::jpegOrientation(bytes), job.rotation, job.flipH, job.flipV);
+        if (!Exif::setJpegOrientation(bytes, o)) { *error = tr("Couldn't update the orientation."); return false; }
+    } else {
+        QBuffer buf;
+        buf.setData(original);
+        buf.open(QIODevice::ReadOnly);
+        QImageReader reader(&buf);
+        reader.setAutoTransform(true);
+        QImage img = reader.read();
+        if (img.isNull()) { *error = reader.errorString(); return false; }
+        img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, job.marks, error);
+        if (img.isNull()) return false;
+        img = applyAdjustments(img, job.adjust);
+        Markup::annotate(img, job.marks, job.crop.isEmpty() ? QPointF() : QPointF(job.crop.toAlignedRect().topLeft()));
+        if (job.longest > 0 && std::max(img.width(), img.height()) > job.longest)
+            img = img.scaled(job.longest, job.longest, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+        QByteArray fmt = job.format.isEmpty() ? writerFormat(job.target) : job.format;
+        if (fmt.isEmpty()) fmt = "png";
+        // JPEG has no transparency: flatten on white rather than black.
+        if (fmt == "jpeg" && img.hasAlphaChannel()) {
+            QImage flat(img.size(), QImage::Format_RGB32);
+            flat.setColorSpace(img.colorSpace());
+            flat.fill(Qt::white);
+            QPainter p(&flat);
+            p.drawImage(0, 0, img);
+            p.end();
+            img = flat;
+        }
+        QBuffer encoded;
+        encoded.open(QIODevice::WriteOnly);
+        QImageWriter writer(&encoded, fmt);
+        if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
+            writer.setQuality(job.quality);
+        if (fmt == "png")
+            writer.setCompression(6);
+        if (!writer.write(img)) { *error = writer.errorString(); return false; }
+        bytes = encoded.data();
+        if (fmt == "jpeg")
+            bytes = withSegments(bytes, metadataSegments(original, job.path, img.size(), job.metadata));
+    }
+
+    QSaveFile out(job.target);
+    if (!out.open(QIODevice::WriteOnly)) { *error = out.errorString(); return false; }
+    if (job.replace)
+        out.setPermissions(QFileInfo(job.path).permissions());
+    out.write(bytes);
+    if (!out.commit()) { *error = out.errorString(); return false; }
+    // Its cached thumbnails may carry the same date (to the second) as the new file.
+    if (job.replace)
+        Thumbnails::forget(job.target);
+    return true;
 }
 
 void Editor::start(const Job &job, int kind)
@@ -265,68 +352,7 @@ void Editor::start(const Job &job, int kind)
     QPointer<Editor> self(this);
     QThreadPool::globalInstance()->start([self, job, kind] {
         QString error;
-        bool ok = false;
-        do {
-            QFile in(job.path);
-            if (!in.open(QIODevice::ReadOnly)) { error = tr("Can't read the original."); break; }
-            const QByteArray original = in.readAll();
-            in.close();
-
-            QByteArray bytes;
-            if (job.lossless) {
-                // Only the orientation tag changes; the compressed image stays as it is.
-                if (!isJpegData(original)) { error = tr("Not a JPEG file."); break; }
-                bytes = original;
-                const int o = Exif::composeOrientation(Exif::jpegOrientation(bytes), job.rotation, job.flipH, job.flipV);
-                if (!Exif::setJpegOrientation(bytes, o)) { error = tr("Couldn't update the orientation."); break; }
-            } else {
-                QBuffer buf;
-                buf.setData(original);
-                buf.open(QIODevice::ReadOnly);
-                QImageReader reader(&buf);
-                reader.setAutoTransform(true);
-                QImage img = reader.read();
-                if (img.isNull()) { error = reader.errorString(); break; }
-                img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, job.marks, &error);
-                if (img.isNull()) break;
-                img = applyAdjustments(img, job.adjust);
-                Markup::annotate(img, job.marks, job.crop.isEmpty() ? QPointF() : QPointF(job.crop.toAlignedRect().topLeft()));
-                if (job.longest > 0 && std::max(img.width(), img.height()) > job.longest)
-                    img = img.scaled(job.longest, job.longest, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-
-                QByteArray fmt = job.format.isEmpty() ? writerFormat(job.target) : job.format;
-                if (fmt.isEmpty()) fmt = "png";
-                // JPEG has no transparency: flatten on white rather than black.
-                if (fmt == "jpeg" && img.hasAlphaChannel()) {
-                    QImage flat(img.size(), QImage::Format_RGB32);
-                    flat.setColorSpace(img.colorSpace());
-                    flat.fill(Qt::white);
-                    QPainter p(&flat);
-                    p.drawImage(0, 0, img);
-                    p.end();
-                    img = flat;
-                }
-                QBuffer encoded;
-                encoded.open(QIODevice::WriteOnly);
-                QImageWriter writer(&encoded, fmt);
-                if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
-                    writer.setQuality(job.quality);
-                if (fmt == "png")
-                    writer.setCompression(6);
-                if (!writer.write(img)) { error = writer.errorString(); break; }
-                bytes = encoded.data();
-                if (fmt == "jpeg")
-                    bytes = withSegments(bytes, metadataSegments(original, job.path, img.size(), job.metadata));
-            }
-
-            QSaveFile out(job.target);
-            if (!out.open(QIODevice::WriteOnly)) { error = out.errorString(); break; }
-            if (job.replace)
-                out.setPermissions(QFileInfo(job.path).permissions());
-            out.write(bytes);
-            if (!out.commit()) { error = out.errorString(); break; }
-            ok = true;
-        } while (false);
+        const bool ok = process(job, &error);
 
         const QString target = job.target;
         const bool lossless = job.lossless;

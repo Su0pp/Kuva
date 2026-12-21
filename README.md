@@ -1,8 +1,19 @@
-# Kuva
+<p align="center">
+  <img src="data/kuva.svg" width="96" alt="Kuva icon">
+</p>
 
-A fast, good-looking image viewer for Linux, built with C++, Qt 6 and QML.
-Tokyo Night colours (or colours taken from your wallpaper), Material 3 Expressive
-shapes and motion, and a calm interface that gets out of the way of the picture.
+<h1 align="center">Kuva</h1>
+
+<p align="center">
+  An image viewer for Linux in Tokyo Night colours, or colours taken from your wallpaper,
+  with Material&nbsp;3 Expressive shapes.<br>
+  Built with C++, Qt&nbsp;6 and QML.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Su0pp/Kuva/actions/workflows/build.yml"><img src="https://github.com/Su0pp/Kuva/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-blue" alt="License: GPL-3.0"></a>
+</p>
 
 *Kuva* is Finnish for "picture".
 
@@ -41,6 +52,10 @@ shapes and motion, and a calm interface that gets out of the way of the picture.
 
 **Browsing**
 - A filmstrip of the folder, and a full grid of every image (G).
+- Select several images in the grid (the circle on a thumbnail, Ctrl+click, Shift+click, a
+  box dragged from an empty spot, or the keyboard), then trash, move, copy, rotate, compare
+  or export them together. Runs in the background with progress and a Stop button; trash,
+  move and rotate have Undo, and existing files are never overwritten.
 - Sort by name (natural order: `img2` before `img10`), size, date or type, ascending or
   descending.
 - Thumbnails use the shared [freedesktop.org thumbnail cache](https://specifications.freedesktop.org/thumbnail-spec/latest/),
@@ -51,7 +66,9 @@ shapes and motion, and a calm interface that gets out of the way of the picture.
 
 **Details**
 - A details pane (I) with file info, the date taken, camera, lens, exposure settings,
-  GPS location (with a link to OpenStreetMap), colour space and more. Click a row to copy it.
+  GPS location (with a link to OpenStreetMap) and more. Click a row to copy it.
+- A histogram, the embedded colour profile, the bit depth, and whether the picture really
+  has see-through pixels.
 - Kuva reads EXIF itself: JPEG, PNG, WebP, TIFF, TIFF-based RAW and HEIF/AVIF/JXL.
 
 **Editing**
@@ -187,6 +204,20 @@ If your launcher still shows a generic icon, refresh the icon cache
 | Ctrl+, | Settings |
 | Ctrl+Q / Ctrl+W | Quit |
 
+In the grid:
+
+| Key | Action |
+| --- | --- |
+| Arrows / Enter | Move / open |
+| Space | Select or deselect |
+| Shift + arrows / Home / End | Extend the selection |
+| Ctrl+A / Esc | Select all / clear the selection |
+| Delete | Move the selected images to the Trash |
+| Ctrl+C | Copy the files |
+| Ctrl+R / Ctrl+Shift+R | Rotate the JPEGs right / left (lossless) |
+| Ctrl+Shift+E | Export them |
+| K | Compare two selected images |
+
 While editing:
 
 | Key | Action |
@@ -215,12 +246,16 @@ Settings are changed in the app (Ctrl+,) and stored in `~/.config/kuva/kuva.conf
 
 When "Colours: Wallpaper" is selected, Kuva looks for the current wallpaper in this order:
 
-1. `$XDG_STATE_HOME/shell-new/palette.json`, containing `{"source": "#rrggbb"}`
+1. `$XDG_STATE_HOME/newshell/palette.json`, containing `{"source": "#rrggbb"}`
    (a colour chosen by a shell that themes itself), or `{"source": {"DP-1": "#…", "": "#…"}}`
    per monitor
-2. `$XDG_STATE_HOME/shell-new/wallpapers`, with lines of `MONITOR|/path/to/image`
+2. `$XDG_STATE_HOME/newshell/wallpapers`, written by
+   [NewShell](https://github.com/Su0pp/NewShell), with lines of `MONITOR|/path/to/image`
    (an empty monitor name means every monitor)
 3. `hyprctl hyprpaper listactive`
+
+`$XDG_STATE_HOME` is `~/.local/state` unless set. If only a `shell-new` folder (NewShell's
+old name) exists there, that one is used.
 
 The state folder is watched, so the colours change as soon as the wallpaper does. If
 nothing is found, Kuva uses Tokyo Night. "Set as wallpaper" also records its choice in
@@ -239,7 +274,11 @@ src/
   adjust.*          colour adjustments for saving (same maths as the shader)
   markup.*          draws markup into the saved image
   ocr.*             reads text with tesseract (Copy text)
+  batch.*           one action on many files (the grid's selection)
+  imagestats.*      histogram, colour profile and transparency for the details pane
   actions.*         wallpaper, clipboard, trash
+  shellstate.h      where NewShell keeps its state
+  scaledload.h      which files can be scaled while loading
   colorscheme.*     wallpaper-based colours (OKLCH)
   settings.h        stored settings
 qml/
