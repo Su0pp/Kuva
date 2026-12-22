@@ -3,6 +3,8 @@
 
 #include "markup.h"
 
+#include "colours.h"
+
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -120,7 +122,7 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
     for (const QVariant &v : marks) {
         const QVariantMap m = v.toMap();
         const QString type = str(m, "type");
-        const QColor color(str(m, "color"));
+        const QColor color = fromSrgb(QColor(str(m, "color")), img.colorSpace());
         const double w = std::max(0.5, num(m, "width"));
         QPen pen(color, w, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
         if (type == QLatin1String("pen")) {

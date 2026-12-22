@@ -549,6 +549,8 @@ Item {
                 }
                 Image {
                     id: still
+                    // Converted from the file's own profile; see src/colours.h.
+                    colorSpace.namedColorSpace: ColorSpace.SRgb
                     anchors.fill: parent
                     source: layer.animated ? "" : layer.source
                     asynchronous: true

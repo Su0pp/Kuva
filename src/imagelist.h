@@ -33,6 +33,14 @@ class ImageList : public QObject
     Q_PROPERTY(QVariantMap currentInfo READ currentInfo NOTIFY currentChanged)
     // Full paths in display order, for the filmstrip and grid.
     Q_PROPERTY(QStringList paths READ paths NOTIFY listChanged)
+    // Everything in the folder, also while only search results are browsed.
+    Q_PROPERTY(QStringList allPaths READ allPaths NOTIFY listChanged)
+    // What is browsed is narrowed down to this (see matching()); empty for everything.
+    Q_PROPERTY(QVariantMap filter READ filter NOTIFY listChanged)
+    Q_PROPERTY(bool filtered READ filtered NOTIFY listChanged)
+    // List the images in all folders below this one too. Goes off when another folder is opened.
+    Q_PROPERTY(bool subfolders READ subfolders WRITE setSubfolders NOTIFY optionsChanged)
+    Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged)
     // 0 name, 1 size, 2 date modified, 3 type. Remembered.
     Q_PROPERTY(int sortKey READ sortKey WRITE setSortKey NOTIFY sortChanged)
     Q_PROPERTY(bool sortAscending READ sortAscending WRITE setSortAscending NOTIFY sortChanged)
@@ -70,6 +78,21 @@ public:
     Q_INVOKABLE void filesChanged(const QStringList &paths);
     // Re-read the folder now (after deleting or restoring a file), keeping the current one.
     Q_INVOKABLE void refresh() { if (!m_folder.isEmpty()) rescan(currentPath()); }
+    QStringList allPaths() const { return m_allPaths; }
+    QVariantMap filter() const { return m_filter; }
+    bool filtered() const { return !m_filter.isEmpty(); }
+    bool subfolders() const { return m_subfolders; }
+    void setSubfolders(bool on);
+    bool scanning() const { return m_scanning; }
+    // The images that match, in display order. filter: text (every word has to be in the
+    // name or its folder), types (list of ids from facets()), days (changed in the last n),
+    // year, month (1-12). Anything missing or empty matches everything.
+    Q_INVOKABLE QStringList matching(const QVariantMap &filter) const;
+    // What there is to filter by: types [{ id, label, count }] and
+    // years [{ year, count, months: [{ month, count }] }], newest first.
+    Q_INVOKABLE QVariantMap facets() const;
+    // Browse only what matches, at `path`. If `path` itself doesn't match, everything is browsed.
+    Q_INVOKABLE void browse(const QVariantMap &filter, const QString &path);
     int sortKey() const { return m_sortKey; }
     void setSortKey(int key);
     bool sortAscending() const { return m_sortAscending; }
@@ -98,15 +121,23 @@ signals:
     void currentChanged();
     void sortChanged();
     void optionsChanged();
+    void scanningChanged();
 
 private:
     struct Entry {
-        QString name;
+        QString name;  // relative to m_folder: "sub/a.jpg" for one in a subfolder
         QString suffix;
         qint64 size = 0;
         qint64 mtime = 0;
     };
+    struct Scan {
+        QList<Entry> entries;
+        QStringList folders;
+    };
+    static Scan scan(const QString &folder, bool hidden, bool subfolders, const QString &keepName);
     void rescan(const QString &keepPath);
+    void takeScan(const Scan &scan, const QString &keepName, bool forceCurrent);
+    QString relative(const QString &path) const;
     void applySort(const QString &keepName, bool forceCurrent);
     void updateCurrentInfo();
     static QString toLocalPath(const QString &pathOrUrl);
@@ -115,6 +146,11 @@ private:
     QList<Entry> m_entries;
     QStringList m_files; // file names inside m_folder, in display order
     QStringList m_paths;
+    QStringList m_allPaths;
+    QVariantMap m_filter;
+    bool m_subfolders = false;
+    bool m_scanning = false;
+    int m_scanGeneration = 0;
     int m_sortKey = 0;
     bool m_sortAscending = true;
     int m_index = -1;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "bigimages.h"
+#include "colours.h"
 
 #include "exif.h"
 
@@ -151,7 +152,7 @@ QQuickImageResponse *PreviewProvider::requestImageResponse(const QString &id, co
         QImage img = BigImages::rawPreview(path);
         if (!img.isNull() && requested.isValid() && (img.width() > requested.width() || img.height() > requested.height()))
             img = img.scaled(requested, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-        return img;
+        return toSrgb(img);
     });
     m_pool.start(r);
     return r;
@@ -178,8 +179,8 @@ QQuickImageResponse *RegionProvider::requestImageResponse(const QString &id, con
             return QImage();
         const QImage part = full.copy(rect.intersected(full.rect()));
         if (part.size() == out)
-            return part;
-        return part.scaled(out, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            return toSrgb(part);
+        return toSrgb(part.scaled(out, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
     });
     m_pool.start(r);
     return r;

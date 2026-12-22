@@ -46,7 +46,12 @@ Window {
     onStripWantedChanged: Settings.setValue("view/filmstrip", stripWanted)
     readonly property bool gridOpen: gridPage.open
     function openGrid() { if (haveImage) gridPage.show() }
-    function closeGrid() { gridPage.open = false; root.forceActiveFocus() }
+    function closeGrid() {
+        // Browsing goes on within what was searched for, if this image is part of it.
+        if (gridOpen && !gridPage.dupMode) ImageList.browse(gridPage.filter, ImageList.currentPath)
+        gridPage.open = false
+        root.forceActiveFocus()
+    }
 
     // Background behind transparent images, remembered between runs.
     property string backdrop: Settings.value("view/backdrop", "checker")
@@ -189,7 +194,13 @@ Window {
     }
     function comparePair(a, b) {
         navDirection = 0
-        ImageList.currentIndex = ImageList.paths.indexOf(a)
+        if (gridPage.dupMode || ImageList.paths.indexOf(a) < 0 || ImageList.paths.indexOf(b) < 0) {
+            gridPage.dupMode = false
+            gridPage.clearFilter()
+            ImageList.browse({}, a)
+        } else {
+            ImageList.currentIndex = ImageList.paths.indexOf(a)
+        }
         startCompare()
         comparePath = b
         showCompare(0)
@@ -198,6 +209,7 @@ Window {
         comparing = false
         comparePath = ""
         viewer2.show("", false, 0, {})
+        if (gridPage.kept) gridPage.restoreKept()
         Qt.callLater(function () { viewer.setMode("fit", true) })
     }
     function showCompare(direction) {
@@ -290,7 +302,6 @@ Window {
             } else {
                 ImageList.refresh()
             }
-            if (ImageList.count === 0) closeGrid()
 
             let text = "", action = "", fn = null
             switch (r.kind) {
@@ -398,7 +409,7 @@ Window {
         duration: 5000
         onFinished: if (win.slideshow && !win.slidePaused) win.slideNext()
     }
-    onHaveImageChanged: if (!haveImage) stopSlideshow()
+    onHaveImageChanged: if (!haveImage) { stopSlideshow(); if (gridOpen) closeGrid() }
 
     // ---- Details pane ----
     property bool paneWanted: String(Settings.value("view/details", false)) === "true"
@@ -778,6 +789,8 @@ Window {
         autoTransform: true
         source: ImageList.count > 1 && !win.comparing && !(win.slideshow && win.slideShuffle)
                 ? ImageList.urlAt(win.browseDirection) : ""
+        // As in the viewer, which takes this very image from the cache.
+        colorSpace.namedColorSpace: ColorSpace.SRgb
     }
 
     // ---- Chrome visibility ----
@@ -1109,6 +1122,13 @@ Window {
                 font.pixelSize: Theme.textBody
             }
             IconButton { icon: Icons.chevron_right; tip: qsTr("Next (→)"); enabled: ImageList.count > 1; onClicked: win.goNext() }
+            IconButton {
+                visible: ImageList.filtered
+                icon: Icons.filter
+                checked: true
+                tip: qsTr("Only search results (%1 of %2). Click for all").arg(ImageList.count).arg(ImageList.allPaths.length)
+                onClicked: ImageList.browse({}, ImageList.currentPath)
+            }
 
             Item { width: 6; height: 1 }
             Divider {}
@@ -1565,7 +1585,7 @@ Window {
             keysEnabled: !win.overlayOpen
             onPicked: (path) => {
                 win.navDirection = 0
-                ImageList.currentIndex = ImageList.paths.indexOf(path)
+                ImageList.browse(gridPage.dupMode ? {} : gridPage.filter, path)
                 win.closeGrid()
             }
             onExportRequested: (paths) => exportPage.showBatch(paths)

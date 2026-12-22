@@ -10,12 +10,17 @@
 #endif
 #include "bigimages.h"
 
+#include <QCoreApplication>
+#include <QDate>
 #include <QDir>
 #include <QFileInfo>
 #include <QImageReader>
 #include <QLocale>
+#include <QMap>
+#include <QPointer>
 #include <QSet>
 #include <QSettings>
+#include <QThreadPool>
 #include <algorithm>
 
 static QUrl versionedUrl(const QString &path, int rev);
@@ -116,6 +121,56 @@ bool mayHaveAlpha(const QString &ext)
     return s.contains(ext);
 }
 
+// Extensions that mean the same to someone looking for "JPEGs" or "RAW files".
+QString typeOf(const QString &suffix)
+{
+    if (suffix == QLatin1String("jpeg") || suffix == QLatin1String("jpe") || suffix == QLatin1String("jfif"))
+        return QStringLiteral("jpg");
+    if (suffix == QLatin1String("tiff")) return QStringLiteral("tif");
+    if (suffix == QLatin1String("heif")) return QStringLiteral("heic");
+    if (suffix == QLatin1String("svgz")) return QStringLiteral("svg");
+    if (BigImages::isRaw(QLatin1String("x.") + suffix)) return QStringLiteral("raw");
+    return suffix;
+}
+
+// A filter map read once, for checking many files.
+struct Matcher
+{
+    QStringList words;
+    QSet<QString> types;
+    qint64 since = 0;
+    int year = 0, month = 0;
+
+    explicit Matcher(const QVariantMap &f)
+    {
+        words = f.value(QStringLiteral("text")).toString().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        const QStringList t = f.value(QStringLiteral("types")).toStringList();
+        types = QSet<QString>(t.begin(), t.end());
+        const int days = f.value(QStringLiteral("days")).toInt();
+        if (days > 0)
+            since = QDate::currentDate().addDays(1 - days).startOfDay().toMSecsSinceEpoch();
+        year = f.value(QStringLiteral("year")).toInt();
+        month = year > 0 ? f.value(QStringLiteral("month")).toInt() : 0;
+    }
+    bool everything() const { return words.isEmpty() && types.isEmpty() && since == 0 && year == 0; }
+    bool matches(const QString &name, const QString &suffix, qint64 mtime) const
+    {
+        for (const QString &w : words)
+            if (!name.contains(w, Qt::CaseInsensitive))
+                return false;
+        if (!types.isEmpty() && !types.contains(typeOf(suffix)))
+            return false;
+        if (mtime < since)
+            return false;
+        if (year > 0) {
+            const QDate d = QDateTime::fromMSecsSinceEpoch(mtime).date();
+            if (d.year() != year || (month > 0 && d.month() != month))
+                return false;
+        }
+        return true;
+    }
+};
+
 } // namespace
 
 ImageList::ImageList(QObject *parent)
@@ -171,32 +226,161 @@ bool ImageList::open(const QString &pathOrUrl)
     if (!fi.exists())
         return false;
 
-    const QString dir = fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
+    // A file further down while subfolders are listed is in the list already.
+    const bool inside = m_subfolders && fi.isFile() && fi.absoluteFilePath().startsWith(m_folder + QLatin1Char('/'));
+    const QString dir = inside ? m_folder : fi.isDir() ? fi.absoluteFilePath() : fi.absolutePath();
     if (dir != m_folder) {
-        if (!m_folder.isEmpty())
-            m_watcher.removePath(m_folder);
         m_folder = dir;
-        m_watcher.addPath(m_folder);
+        m_filter.clear();
+        if (m_subfolders) {
+            m_subfolders = false;
+            emit optionsChanged();
+        }
     }
     // A file Kuva can't list (wrong extension) is still shown if asked for by name.
     rescan(fi.isDir() ? QString() : fi.absoluteFilePath());
     return m_index >= 0;
 }
 
+QString ImageList::relative(const QString &path) const
+{
+    return path.startsWith(m_folder + QLatin1Char('/')) ? path.mid(m_folder.size() + 1) : QFileInfo(path).fileName();
+}
+
+ImageList::Scan ImageList::scan(const QString &folder, bool hidden, bool subfolders, const QString &keepName)
+{
+    Scan out;
+    QStringList todo{ QString() };  // relative folders, each with a trailing "/"
+    while (!todo.isEmpty() && out.entries.size() < 100'000) {
+        const QString at = todo.takeLast();
+        const QString abs = folder + QLatin1Char('/') + at;
+        out.folders << QDir::cleanPath(abs);
+        QDir::Filters what = QDir::Files | QDir::Readable | QDir::Hidden;
+        if (subfolders)
+            what |= QDir::Dirs | QDir::NoDotAndDotDot;
+        const auto infos = QDir(abs).entryInfoList(what);
+        for (const QFileInfo &e : infos) {
+            const QString name = at + e.fileName();
+            if (name != keepName && !hidden && e.fileName().startsWith(QLatin1Char('.')))
+                continue;
+            if (e.isDir()) {
+                // Links could lead back up and round in circles.
+                if (!e.isSymLink())
+                    todo << name + QLatin1Char('/');
+            } else if (extensions().contains(e.suffix().toLower()) || name == keepName) {
+                out.entries.append({ name, e.suffix().toLower(), e.size(), e.lastModified().toMSecsSinceEpoch() });
+            }
+        }
+    }
+    return out;
+}
+
 void ImageList::rescan(const QString &keepPath)
 {
-    QDir dir(m_folder);
-    QList<Entry> entries;
-    const auto infos = dir.entryInfoList(QDir::Files | QDir::Readable | QDir::Hidden);
-    const QString keepName = QFileInfo(keepPath).fileName();
-    for (const QFileInfo &e : infos) {
-        if (e.fileName() != keepName && !m_showHidden && e.fileName().startsWith(QLatin1Char('.')))
-            continue;
-        if (extensions().contains(e.suffix().toLower()) || e.fileName() == keepName)
-            entries.append({ e.fileName(), e.suffix().toLower(), e.size(), e.lastModified().toMSecsSinceEpoch() });
+    const int generation = ++m_scanGeneration;
+    const QString keepName = relative(keepPath);
+    if (!m_subfolders) {
+        takeScan(scan(m_folder, m_showHidden, false, keepName), keepName, keepPath.isEmpty());
+        return;
     }
-    m_entries = entries;
-    applySort(keepName, keepPath.isEmpty());
+    // Whole trees can take a while: look through them in the background.
+    if (!m_scanning) {
+        m_scanning = true;
+        emit scanningChanged();
+    }
+    const bool jump = !keepPath.isEmpty() && keepPath != currentPath();
+    QPointer<ImageList> self(this);
+    QThreadPool::globalInstance()->start([self, generation, jump, keepName, folder = m_folder, hidden = m_showHidden] {
+        const Scan found = scan(folder, hidden, true, keepName);
+        QMetaObject::invokeMethod(qApp, [self, generation, jump, keepName, found] {
+            if (!self || self->m_scanGeneration != generation)
+                return;
+            // Someone may have moved on to another image in the meantime.
+            self->takeScan(found, jump ? keepName : self->relative(self->currentPath()), false);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void ImageList::takeScan(const Scan &scan, const QString &keepName, bool forceCurrent)
+{
+    if (m_scanning) {
+        m_scanning = false;
+        emit scanningChanged();
+    }
+    const QStringList watched = m_watcher.directories();
+    // Each watched folder costs a little; far more than this is not a photo collection.
+    const QStringList wanted = scan.folders.mid(0, 2000);
+    if (watched != wanted) {
+        if (!watched.isEmpty())
+            m_watcher.removePaths(watched);
+        m_watcher.addPaths(wanted);
+    }
+    m_entries = scan.entries;
+    applySort(keepName, forceCurrent);
+}
+
+void ImageList::setSubfolders(bool on)
+{
+    if (on == m_subfolders)
+        return;
+    m_subfolders = on;
+    if (!on && m_scanning) {
+        m_scanning = false;
+        emit scanningChanged();
+    }
+    emit optionsChanged();
+    if (!m_folder.isEmpty())
+        rescan(currentPath());
+}
+
+QStringList ImageList::matching(const QVariantMap &filter) const
+{
+    const Matcher m(filter);
+    if (m.everything())
+        return m_allPaths;
+    QStringList out;
+    for (qsizetype i = 0; i < m_entries.size(); ++i) {
+        const Entry &e = m_entries.at(i);
+        if (m.matches(e.name, e.suffix, e.mtime))
+            out << m_allPaths.at(i);
+    }
+    return out;
+}
+
+QVariantMap ImageList::facets() const
+{
+    QMap<QString, int> types;
+    QMap<int, QMap<int, int>> dates;
+    for (const Entry &e : m_entries) {
+        ++types[typeOf(e.suffix)];
+        const QDate d = QDateTime::fromMSecsSinceEpoch(e.mtime).date();
+        ++dates[d.year()][d.month()];
+    }
+    QVariantList t, y;
+    for (auto it = types.cbegin(); it != types.cend(); ++it)
+        t << QVariantMap{ { QStringLiteral("id"), it.key() }, { QStringLiteral("label"), it.key().toUpper() }, { QStringLiteral("count"), it.value() } };
+    std::stable_sort(t.begin(), t.end(), [](const QVariant &a, const QVariant &b) {
+        return a.toMap().value(QStringLiteral("count")).toInt() > b.toMap().value(QStringLiteral("count")).toInt();
+    });
+    for (auto it = dates.cbegin(); it != dates.cend(); ++it) {
+        QVariantList months;
+        int total = 0;
+        for (auto m = it.value().cbegin(); m != it.value().cend(); ++m) {
+            months << QVariantMap{ { QStringLiteral("month"), m.key() }, { QStringLiteral("count"), m.value() } };
+            total += m.value();
+        }
+        y.prepend(QVariantMap{ { QStringLiteral("year"), it.key() }, { QStringLiteral("count"), total }, { QStringLiteral("months"), months } });
+    }
+    return { { QStringLiteral("types"), t }, { QStringLiteral("years"), y } };
+}
+
+void ImageList::browse(const QVariantMap &filter, const QString &path)
+{
+    m_filter = Matcher(filter).everything() ? QVariantMap() : filter;
+    const QString old = currentPath();
+    applySort(relative(path), false);
+    if (currentPath() == old)
+        emit listChanged(); // the filter may have changed without changing what is listed
 }
 
 void ImageList::applySort(const QString &keepName, bool forceCurrent)
@@ -216,18 +400,31 @@ void ImageList::applySort(const QString &keepName, bool forceCurrent)
         return naturalLess(x.name, y.name);
     });
 
-    QStringList files;
-    files.reserve(m_entries.size());
+    QStringList all, files;
+    all.reserve(m_entries.size());
     for (const Entry &e : std::as_const(m_entries))
-        files << e.name;
-
-    int index = keepName.isEmpty() ? -1 : int(files.indexOf(keepName));
+        all << m_folder + QLatin1Char('/') + e.name;
+    auto collect = [&](const Matcher &m) {
+        files.clear();
+        for (const Entry &e : std::as_const(m_entries))
+            if (m.matches(e.name, e.suffix, e.mtime))
+                files << e.name;
+        return keepName.isEmpty() ? -1 : int(files.indexOf(keepName));
+    };
+    int index = collect(Matcher(m_filter));
+    // The filter must never hide the image being shown, nor leave nothing to show.
+    if (!m_filter.isEmpty() && index < 0
+        && (files.isEmpty() || all.contains(m_folder + QLatin1Char('/') + keepName))) {
+        m_filter.clear();
+        index = collect(Matcher(m_filter));
+    }
     if (index < 0 && !files.isEmpty()) {
         // The shown file went away: stay at the same position.
         index = std::clamp(m_index, 0, int(files.size()) - 1);
     }
     const QString oldPath = currentPath();
-    const bool listSame = files == m_files;
+    const bool listSame = files == m_files && all == m_allPaths;
+    m_allPaths = all;
     m_files = files;
     m_index = files.isEmpty() ? -1 : index;
     if (!listSame || forceCurrent) {
@@ -254,7 +451,7 @@ void ImageList::setSortKey(int key)
     QSettings(QStringLiteral("kuva"), QStringLiteral("kuva")).setValue(QStringLiteral("browse/sortKey"), key);
     emit sortChanged();
     if (!m_folder.isEmpty())
-        applySort(currentName(), false);
+        applySort(relative(currentPath()), false);
 }
 
 void ImageList::setSortAscending(bool asc)
@@ -265,12 +462,12 @@ void ImageList::setSortAscending(bool asc)
     QSettings(QStringLiteral("kuva"), QStringLiteral("kuva")).setValue(QStringLiteral("browse/sortAscending"), asc);
     emit sortChanged();
     if (!m_folder.isEmpty())
-        applySort(currentName(), false);
+        applySort(relative(currentPath()), false);
 }
 
 QString ImageList::nameAt(int index) const
 {
-    return (index < 0 || index >= m_files.size()) ? QString() : m_files.at(index);
+    return (index < 0 || index >= m_files.size()) ? QString() : m_files.at(index).section(QLatin1Char('/'), -1);
 }
 
 void ImageList::setCurrentIndex(int index)
@@ -340,7 +537,7 @@ void ImageList::reloadCurrent()
     emit revisionChanged();
     QFileInfo fi(p);
     for (Entry &e : m_entries) {
-        if (e.name == fi.fileName()) {
+        if (e.name == m_files.at(m_index)) {
             e.size = fi.size();
             e.mtime = fi.lastModified().toMSecsSinceEpoch();
         }
@@ -367,7 +564,7 @@ void ImageList::filesChanged(const QStringList &paths)
 
 QString ImageList::currentName() const
 {
-    return (m_index < 0 || m_index >= m_files.size()) ? QString() : m_files.at(m_index);
+    return nameAt(m_index);
 }
 
 QUrl ImageList::urlAt(int offset) const

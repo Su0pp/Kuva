@@ -12,6 +12,7 @@ import Kuva
 // selects too, and a bar offers what can be done with all of them (see Batch).
 Rectangle {
     id: page
+    readonly property var root: page
     property bool open: false
     signal closeRequested()
     signal picked(string path)
@@ -32,17 +33,18 @@ Rectangle {
     readonly property real barHeight: selBar.height
 
     // In the order shown.
-    function selectedPaths() { return ImageList.paths.filter(p => selected[p] === true) }
+    function selectedPaths() { return page.shown.filter(p => selected[p] === true) }
     // What a key acts on: the selection, or else the focused image.
     function targets() {
         if (selecting) return selectedPaths()
-        const p = ImageList.paths[grid.currentIndex]
+        if (dupMode) return []
+        const p = page.shown[grid.currentIndex]
         return p !== undefined ? [p] : []
     }
     function clearSelection() { selected = {}; anchorPath = "" }
     function selectAll() {
         const s = {}
-        for (const p of ImageList.paths) s[p] = true
+        for (const p of page.shown) s[p] = true
         selected = s
     }
     function toggle(path) {
@@ -53,7 +55,7 @@ Rectangle {
     }
     // From the anchor to `index`, on top of `base`.
     function selectRange(index, base) {
-        const paths = ImageList.paths
+        const paths = page.shown
         let a = paths.indexOf(anchorPath)
         if (a < 0) { a = Math.max(0, grid.currentIndex); anchorPath = paths[a] }
         const s = Object.assign({}, base || {})
@@ -93,11 +95,136 @@ Rectangle {
         onAccepted: {
             const dir = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
             Settings.setValue("batch/folder", dir)
-            if (move && dir === ImageList.folder) { page.message(qsTr("They are in that folder already")); return }
+            if (move && paths.every(p => p.substring(0, p.lastIndexOf("/")) === dir)) { page.message(qsTr("They are in that folder already")); return }
             if (!Batch.transfer(paths, dir, move)) page.message(qsTr("Couldn't use that folder"))
         }
     }
-    onOpenChanged: if (!open) clearSelection()
+    onOpenChanged: {
+        if (open) return
+        clearSelection()
+        dupMode = false
+        Duplicates.cancel()
+    }
+
+    // ---- Search and filter ----
+    property bool filterOpen: false
+    property string text: ""
+    property var types: []
+    property int days: 0
+    property int year: 0
+    property int month: 0
+    readonly property var filter: {
+        const f = {}
+        if (text.trim() !== "") f.text = text.trim()
+        if (types.length > 0) f.types = types
+        if (days > 0) f.days = days
+        if (year > 0) f.year = year
+        if (year > 0 && month > 0) f.month = month
+        return f
+    }
+    readonly property bool filterActive: Object.keys(filter).length > 0
+    property var facets: ({ types: [], years: [] })
+    function setFilter(f) {
+        searchField.text = text = f.text || ""
+        types = f.types || []
+        days = f.days || 0
+        year = f.year || 0
+        month = f.month || 0
+        if (filterActive) filterOpen = true
+    }
+    function clearFilter() { setFilter({}) }
+    function search() { dupMode = false; filterOpen = true; searchField.focusField(); searchField.selectAll() }
+
+    // What is on the page: all that matches, or the duplicates among it.
+    // Set by refresh(), as bindings can't tell when what a C++ function returns has changed.
+    property var gridPaths: []
+    function refresh() {
+        const paths = visible ? ImageList.matching(filter) : []
+        if (String(paths) !== String(gridPaths)) gridPaths = paths
+    }
+    function refreshFacets() { if (visible) facets = ImageList.facets() }
+    onFilterChanged: refresh()
+    onVisibleChanged: { refreshFacets(); refresh() }
+    Connections {
+        target: ImageList
+        function onListChanged() { page.refreshFacets(); page.refresh() }
+    }
+    readonly property var shown: {
+        if (!dupMode) return gridPaths
+        const all = []
+        for (const g of Duplicates.groups) for (const i of g.images) all.push(i.path)
+        return all
+    }
+    onShownChanged: prune()
+
+    // ---- Duplicates ----
+    property bool dupMode: false
+    // Compared again when files come or go; known images are not looked at again.
+    onGridPathsChanged: if (dupMode) Duplicates.find(gridPaths)
+    function findDuplicates() {
+        clearSelection()
+        dupMode = true
+        Duplicates.find(gridPaths)
+    }
+    function leaveDuplicates() {
+        dupMode = false
+        Duplicates.cancel()
+        grid.forceActiveFocus()
+    }
+    // Everything but the first of each group, added to the selection.
+    function selectRest(groups) {
+        const s = Object.assign({}, selected)
+        for (const g of groups)
+            g.images.forEach((im, i) => { if (i > 0) s[im.path] = true; else delete s[im.path] })
+        selected = s
+    }
+
+    // After comparing two of them, the page comes back as it was.
+    property var kept: null
+    function keep() { kept = { filter: filter, selected: selected, dupMode: dupMode, y: grid.contentY } }
+    function restoreKept() {
+        const k = kept
+        kept = null
+        if (!k) return
+        show()
+        setFilter(k.filter)
+        dupMode = k.dupMode
+        if (dupMode) Duplicates.find(gridPaths)
+        selected = k.selected
+        grid.contentY = k.y
+    }
+
+    function cellClicked(index, path, m) {
+        grid.forceActiveFocus()
+        if (m & Qt.ShiftModifier) selectRange(index, m & Qt.ControlModifier ? selected : {})
+        else if (selecting || m & Qt.ControlModifier) toggle(path)
+        else { picked(path); return }
+        if (!dupMode) grid.currentIndex = index
+    }
+    function cellCircled(index, path, m) {
+        grid.forceActiveFocus()
+        if (m & Qt.ShiftModifier) selectRange(index, selected)
+        else toggle(path)
+        if (!dupMode) grid.currentIndex = index
+    }
+    function shortPath(path) {
+        return path.startsWith(ImageList.folder + "/") ? path.substring(ImageList.folder.length + 1) : path
+    }
+    function folderOf(path) {
+        const s = shortPath(path)
+        return s.indexOf("/") < 0 ? "" : s.substring(0, s.lastIndexOf("/"))
+    }
+    function subtitle() {
+        const n = shown.length
+        const count = n === 1 ? qsTr("1 image") : qsTr("%1 images").arg(n)
+        if (selecting) return qsTr("%1 of %2 selected").arg(selectedCount).arg(n)
+        if (dupMode) {
+            const g = Duplicates.groups.length
+            return Duplicates.busy ? qsTr("Looking for duplicates…") : g === 0 ? "" : (g === 1 ? qsTr("1 group") : qsTr("%1 groups").arg(g)) + "  ·  " + count
+        }
+        if (ImageList.scanning) return qsTr("Looking through the folders…")
+        return filterActive ? qsTr("%1 of %2 images").arg(n).arg(ImageList.allPaths.length) : count
+    }
 
     color: Theme.bgDark
     visible: opacity > 0
@@ -108,8 +235,10 @@ Rectangle {
 
     function show() {
         open = true
-        grid.model = ImageList.paths
-        grid.currentIndex = Math.max(0, ImageList.currentIndex)
+        // Whatever is being browsed is what was searched for last.
+        setFilter(ImageList.filter)
+        grid.update()
+        grid.currentIndex = Math.max(0, gridPaths.indexOf(ImageList.currentPath))
         grid.positionViewAtIndex(grid.currentIndex, GridView.Center)
         grid.forceActiveFocus()
     }
@@ -131,9 +260,9 @@ Rectangle {
             anchors.leftMargin: Theme.edge - 4
             anchors.verticalCenter: parent.verticalCenter
             icon: Icons.back
-            tip: qsTr("Back to the image (Esc)")
+            tip: page.dupMode ? qsTr("Back to all images (Esc)") : qsTr("Back to the image (Esc)")
             tipBelow: true
-            onClicked: page.closeRequested()
+            onClicked: page.dupMode ? page.leaveDuplicates() : page.closeRequested()
         }
         Column {
             anchors.left: back.right
@@ -145,6 +274,7 @@ Rectangle {
             Text {
                 width: parent.width
                 text: {
+                    if (page.dupMode) return qsTr("Duplicates")
                     const f = ImageList.folder
                     return f === "/" ? "/" : f.substring(f.lastIndexOf("/") + 1)
                 }
@@ -155,8 +285,7 @@ Rectangle {
                 elide: Text.ElideMiddle
             }
             Text {
-                text: page.selecting ? qsTr("%1 of %2 selected").arg(page.selectedCount).arg(ImageList.count)
-                    : ImageList.count === 1 ? qsTr("1 image") : qsTr("%1 images").arg(ImageList.count)
+                text: page.subtitle()
                 color: Theme.textMuted
                 font.family: Theme.font
                 font.pixelSize: Theme.textSmall
@@ -168,8 +297,47 @@ Rectangle {
             anchors.rightMargin: Theme.edge
             anchors.verticalCenter: parent.verticalCenter
             spacing: 8
+            // Duplicates: how alike, and the quick way to select the spare ones.
+            TextButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: page.dupMode && Duplicates.groups.length > 1
+                kind: "text"
+                text: qsTr("Select all but the first of each")
+                onClicked: page.selectRest(Duplicates.groups)
+            }
             ButtonGroup {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: page.dupMode
+                options: [{ id: 0, label: qsTr("Identical") }, { id: 1, label: qsTr("Same picture") }, { id: 2, label: qsTr("Similar") }]
+                value: Duplicates.level
+                onPicked: (id) => Duplicates.level = id
+            }
+            IconButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !page.dupMode
+                icon: Icons.search
+                tip: qsTr("Search and filter (Ctrl+F)")
+                tipBelow: true
+                checked: page.filterOpen
+                onClicked: {
+                    if (!page.filterOpen) { page.search(); return }
+                    page.filterOpen = false
+                    page.clearFilter()
+                    grid.forceActiveFocus()
+                }
+            }
+            IconButton {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !page.dupMode
+                icon: Icons.duplicates
+                tip: qsTr("Find duplicates (D)")
+                tipBelow: true
+                enabled: page.gridPaths.length > 1
+                onClicked: page.findDuplicates()
+            }
+            ButtonGroup {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: !page.dupMode
                 options: [{ id: 0, label: qsTr("Name") }, { id: 1, label: qsTr("Size") },
                           { id: 2, label: qsTr("Date") }, { id: 3, label: qsTr("Type") }]
                 value: ImageList.sortKey
@@ -177,6 +345,7 @@ Rectangle {
             }
             IconButton {
                 anchors.verticalCenter: parent.verticalCenter
+                visible: !page.dupMode
                 icon: ImageList.sortAscending ? Icons.sort_asc : Icons.sort_desc
                 tip: ImageList.sortAscending ? qsTr("Ascending") : qsTr("Descending")
                 tipBelow: true
@@ -185,10 +354,119 @@ Rectangle {
         }
     }
 
+    // ---- Search and filter row ----
+    Item {
+        id: filterRow
+        anchors { left: parent.left; right: parent.right; top: header.bottom }
+        readonly property bool shown: page.filterOpen && !page.dupMode
+        height: shown ? chips.height + 14 : 0
+        clip: true
+        visible: height > 0
+        Behavior on height { NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
+
+        Flow {
+            id: chips
+            anchors { left: parent.left; right: parent.right; leftMargin: Theme.edge; rightMargin: Theme.edge }
+            spacing: 8
+            TextField {
+                id: searchField
+                width: Math.min(260, chips.width)
+                height: 32
+                placeholder: qsTr("Search names")
+                onEdited: page.text = text
+                onAccepted: grid.forceActiveFocus()
+            }
+            component Split: Item { width: 9; height: 32; Rectangle { anchors.centerIn: parent; width: 1; height: 20; color: Theme.outline } }
+            FilterChip {
+                text: qsTr("Subfolders")
+                icon: Icons.subfolders
+                on: ImageList.subfolders
+                onClicked: ImageList.subfolders = !ImageList.subfolders
+            }
+            Split { visible: page.facets.types.length > 1 }
+            Repeater {
+                model: page.facets.types.length > 1 ? page.facets.types : []
+                delegate: FilterChip {
+                    required property var modelData
+                    text: modelData.label
+                    count: modelData.count
+                    on: page.types.indexOf(modelData.id) >= 0
+                    onClicked: page.types = on ? page.types.filter(t => t !== modelData.id) : page.types.concat([modelData.id])
+                }
+            }
+            Split {}
+            Repeater {
+                model: [7, 30]
+                delegate: FilterChip {
+                    required property int modelData
+                    text: qsTr("Last %1 days").arg(modelData)
+                    on: page.days === modelData
+                    onClicked: { page.days = on ? 0 : modelData; page.year = 0; page.month = 0 }
+                }
+            }
+            Repeater {
+                model: page.facets.years
+                delegate: FilterChip {
+                    required property var modelData
+                    text: modelData.year
+                    count: modelData.count
+                    on: page.year === modelData.year
+                    onClicked: { page.year = on ? 0 : modelData.year; page.month = 0; page.days = 0 }
+                }
+            }
+            // The months of the chosen year
+            Split { visible: page.year > 0 }
+            Repeater {
+                model: {
+                    for (const y of page.facets.years) if (y.year === page.year) return y.months
+                    return []
+                }
+                delegate: FilterChip {
+                    required property var modelData
+                    text: Qt.locale().standaloneMonthName(modelData.month - 1, Locale.ShortFormat)
+                    count: modelData.count
+                    on: page.month === modelData.month
+                    onClicked: page.month = on ? 0 : modelData.month
+                }
+            }
+            TextButton {
+                visible: page.filterActive
+                kind: "text"
+                text: qsTr("Clear")
+                height: 32
+                onClicked: page.clearFilter()
+            }
+        }
+    }
+    Column {
+        anchors.centerIn: parent
+        spacing: 14
+        visible: !page.dupMode && page.gridPaths.length === 0 && !ImageList.scanning
+        Icon { anchors.horizontalCenter: parent.horizontalCenter; path: Icons.search; size: 56; color: Theme.textFaint }
+        Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Nothing matches")
+            color: Theme.textDim
+            font.family: Theme.font
+            font.pixelSize: Theme.textTitle
+        }
+    }
+
+    // ---- Duplicates ----
+    Loader {
+        anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+        active: page.dupMode
+        sourceComponent: DuplicatesView {
+            page: root
+            bottomRoom: grid.bottomMargin
+        }
+    }
+
     // ---- Grid ----
     GridView {
         id: grid
-        anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: parent.bottom }
+        anchors { left: parent.left; right: parent.right; top: filterRow.bottom; bottom: parent.bottom }
+        visible: !page.dupMode
         anchors.leftMargin: Theme.edge - 6
         anchors.rightMargin: Theme.edge - 6
         clip: true
@@ -199,43 +477,33 @@ Rectangle {
         function update() {
             const y = contentY
             const path = model[currentIndex]
-            model = page.visible ? ImageList.paths : []
+            model = page.gridPaths
             if (!page.visible || count === 0) return
-            const i = path !== undefined ? ImageList.paths.indexOf(path) : -1
+            const i = path !== undefined ? page.gridPaths.indexOf(path) : -1
             currentIndex = i >= 0 ? i : Math.min(Math.max(0, currentIndex), count - 1)
             forceLayout()
             contentY = Math.max(originY, Math.min(y, originY + contentHeight + bottomMargin - height))
         }
-        Connections {
-            target: ImageList
-            function onListChanged() {
-                if (!page.visible) return
-                if (String(grid.model) !== String(ImageList.paths)) grid.update()
-                page.prune()
-            }
-        }
-        Connections {
-            target: page
-            function onVisibleChanged() { if (!page.visible) grid.model = [] }
-        }
+        readonly property var wanted: page.gridPaths
+        onWantedChanged: if (String(model) !== String(wanted)) update()
         focus: page.open
         keyNavigationEnabled: true
         boundsBehavior: Flickable.StopAtBounds
         // Cells of about 180 px that always fill the width exactly.
         readonly property int columns: Math.max(2, Math.floor(width / 180))
         cellWidth: Math.floor(width / columns)
-        cellHeight: cellWidth + 26
+        cellHeight: cellWidth + (ImageList.subfolders ? 42 : 26)
         bottomMargin: page.barShown ? selBar.height + 2 * Theme.edge : Theme.edge
         cacheBuffer: cellHeight * 2
         highlightFollowsCurrentItem: false
 
-        Keys.onReturnPressed: page.picked(ImageList.paths[currentIndex])
-        Keys.onEnterPressed: page.picked(ImageList.paths[currentIndex])
-        Keys.onSpacePressed: if (count > 0) page.toggle(ImageList.paths[currentIndex])
+        Keys.onReturnPressed: if (!page.dupMode && count > 0) page.picked(page.shown[currentIndex])
+        Keys.onEnterPressed: if (!page.dupMode && count > 0) page.picked(page.shown[currentIndex])
+        Keys.onSpacePressed: if (count > 0 && !page.dupMode) page.toggle(page.shown[currentIndex])
         // Shift + arrows, Home and End extend the selection.
         Keys.onPressed: (k) => {
-            if (!(k.modifiers & Qt.ShiftModifier) || count === 0) return
-            if (page.anchorPath === "") page.anchorPath = ImageList.paths[currentIndex]
+            if (!(k.modifiers & Qt.ShiftModifier) || count === 0 || page.dupMode) return
+            if (page.anchorPath === "") page.anchorPath = page.shown[currentIndex]
             switch (k.key) {
             case Qt.Key_Left: moveCurrentIndexLeft(); break
             case Qt.Key_Right: moveCurrentIndexRight(); break
@@ -266,7 +534,7 @@ Rectangle {
             readonly property rect box: Qt.rect(Math.min(from.x, to.x), Math.min(from.y, to.y), Math.abs(to.x - from.x), Math.abs(to.y - from.y))
             function update() {
                 const s = Object.assign({}, base)
-                const paths = ImageList.paths
+                const paths = page.shown
                 const cw = grid.cellWidth, ch = grid.cellHeight
                 const r0 = Math.max(0, Math.floor(box.y / ch)), r1 = Math.floor((box.y + box.height) / ch)
                 for (let r = r0; r <= r1; ++r)
@@ -327,128 +595,19 @@ Rectangle {
             border.width: 1.5
         }
 
-        delegate: Item {
-            id: cell
+        delegate: GridCell {
             required property string modelData
             required property int index
-            readonly property bool isShown: modelData === ImageList.currentPath
-            readonly property bool isSelected: page.selected[modelData] === true
-            readonly property bool isFocus: index === grid.currentIndex && grid.activeFocus
             width: grid.cellWidth
             height: grid.cellHeight
-
-            Item {
-                id: frame
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 6
-                width: cell.width - 12
-                height: width
-                scale: mouse.pressed ? 0.95 : cell.isSelected ? 0.86 : mouse.containsMouse ? 1.03 : 1
-                Behavior on scale { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
-
-                Thumb {
-                    anchors.fill: parent
-                    side: width
-                    path: cell.modelData
-                    radiusPct: 12
-                }
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 0.12 * width
-                    color: Theme.primary
-                    opacity: cell.isSelected ? 0.28 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.fast } }
-                }
-                // Ring for the image being viewed (solid) and the keyboard focus (outline).
-                Rectangle {
-                    anchors.fill: parent
-                    anchors.margins: -5
-                    radius: (cell.isShown ? 0.17 : 0.14) * parent.width + 5
-                    color: "transparent"
-                    border.width: cell.isShown ? 3 : 2
-                    border.color: cell.isShown ? Theme.primary : Theme.outline
-                    opacity: cell.isShown || cell.isFocus ? 1 : 0
-                    Behavior on opacity { NumberAnimation { duration: Theme.fast } }
-                    Behavior on radius { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
-                }
-            }
-            Text {
-                anchors.top: frame.bottom
-                anchors.topMargin: 6
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: frame.width
-                horizontalAlignment: Text.AlignHCenter
-                text: cell.modelData.substring(cell.modelData.lastIndexOf("/") + 1)
-                color: cell.isShown ? Theme.blue : Theme.textMuted
-                font.family: Theme.font
-                font.pixelSize: Theme.textSmall
-                elide: Text.ElideMiddle
-            }
-            MouseArea {
-                id: mouse
-                anchors.fill: frame
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onClicked: (m) => {
-                    grid.forceActiveFocus()
-                    if (m.modifiers & Qt.ShiftModifier) {
-                        page.selectRange(cell.index, m.modifiers & Qt.ControlModifier ? page.selected : {})
-                    } else if (page.selecting || m.modifiers & Qt.ControlModifier) {
-                        page.toggle(cell.modelData)
-                    } else {
-                        page.picked(cell.modelData)
-                        return
-                    }
-                    grid.currentIndex = cell.index
-                }
-            }
-            // Selected cells sit on a tonal plate; the circle fills in with a check.
-            Rectangle {
-                z: -1
-                anchors.horizontalCenter: parent.horizontalCenter
-                y: 6
-                width: cell.width - 12
-                height: width
-                radius: 0.14 * width
-                color: Theme.primaryContainer
-                opacity: cell.isSelected ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
-            }
-            Rectangle {
-                id: circle
-                x: 14; y: 14
-                width: 26; height: 26
-                radius: cell.isSelected ? 9 : 13
-                color: cell.isSelected ? Theme.primary : Qt.rgba(Theme.bgDark.r, Theme.bgDark.g, Theme.bgDark.b, circleMouse.containsMouse ? 0.75 : 0.5)
-                border.width: cell.isSelected ? 0 : 2
-                border.color: Theme.text
-                visible: opacity > 0
-                opacity: cell.isSelected || page.selecting || mouse.containsMouse || circleMouse.containsMouse ? 1 : 0
-                scale: circleMouse.pressed ? 0.85 : 1
-                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
-                Behavior on radius { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
-                Behavior on scale { NumberAnimation { duration: Theme.fast } }
-                Icon {
-                    anchors.centerIn: parent
-                    path: Icons.check_bold
-                    size: 16
-                    color: Theme.primaryText
-                    visible: cell.isSelected
-                }
-                MouseArea {
-                    id: circleMouse
-                    anchors.fill: parent
-                    anchors.margins: -6
-                    hoverEnabled: true
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: (m) => {
-                        grid.forceActiveFocus()
-                        if (m.modifiers & Qt.ShiftModifier) page.selectRange(cell.index, page.selected)
-                        else page.toggle(cell.modelData)
-                        grid.currentIndex = cell.index
-                    }
-                }
-            }
+            path: modelData
+            shown: modelData === ImageList.currentPath
+            focused: index === grid.currentIndex && grid.activeFocus
+            selected: page.selected[modelData] === true
+            selecting: page.selecting
+            folder: ImageList.subfolders ? page.folderOf(modelData) : ""
+            onClicked: (m) => page.cellClicked(index, modelData, m)
+            onCircled: (m) => page.cellCircled(index, modelData, m)
         }
     }
 
@@ -482,7 +641,7 @@ Rectangle {
             IconButton {
                 icon: Icons.select_all
                 tip: qsTr("Select all (Ctrl+A)")
-                enabled: page.selectedCount < ImageList.count
+                enabled: page.selectedCount < page.shown.length
                 onClicked: page.selectAll()
             }
             Gap { anchors.verticalCenter: parent.verticalCenter }
@@ -536,7 +695,9 @@ Rectangle {
 
     function compareTwo() {
         const s = selectedPaths()
-        if (s.length === 2) compareRequested(s[0], s[1])
+        if (s.length !== 2) return
+        keep()
+        compareRequested(s[0], s[1])
     }
     readonly property bool keys: open && keysEnabled
     Shortcut { enabled: page.keys; sequence: "Ctrl+A"; onActivated: page.selectAll() }
@@ -546,5 +707,18 @@ Rectangle {
     Shortcut { enabled: page.keys; sequence: "Ctrl+Shift+R"; onActivated: page.rotate(-90) }
     Shortcut { enabled: page.keys && page.selecting; sequence: "Ctrl+Shift+E"; onActivated: page.exportRequested(page.selectedPaths()) }
     Shortcut { enabled: page.keys && page.selectedCount === 2; sequence: "K"; onActivated: page.compareTwo() }
-    Shortcut { enabled: page.keys; sequence: "Escape"; onActivated: page.selecting ? page.clearSelection() : page.closeRequested() }
+    Shortcut { enabled: page.keys; sequences: ["Ctrl+F", "/"]; onActivated: page.search() }
+    Shortcut { enabled: page.keys && page.gridPaths.length > 1; sequence: "D"; onActivated: page.dupMode ? page.leaveDuplicates() : page.findDuplicates() }
+    // One step back at a time.
+    Shortcut {
+        enabled: page.keys
+        sequence: "Escape"
+        onActivated: {
+            if (searchField.focused) grid.forceActiveFocus()
+            else if (page.selecting) page.clearSelection()
+            else if (page.dupMode) page.leaveDuplicates()
+            else if (page.filterActive || page.filterOpen) { page.clearFilter(); page.filterOpen = false }
+            else page.closeRequested()
+        }
+    }
 }

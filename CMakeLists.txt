@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.12.0 LANGUAGES CXX)
+project(kuva VERSION 0.13.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,8 @@ qt_add_executable(kuva
     src/ocr.h src/ocr.cpp
     src/batch.h src/batch.cpp
     src/imagestats.h src/imagestats.cpp
+    src/duplicates.h src/duplicates.cpp
+    src/colours.h
     src/shellstate.h src/scaledload.h
     src/actions.h src/actions.cpp
     src/colorscheme.h src/colorscheme.cpp
@@ -39,6 +41,9 @@ set(KUVA_QML
     qml/Thumb.qml
     qml/ButtonGroup.qml
     qml/GridPage.qml
+    qml/GridCell.qml
+    qml/FilterChip.qml
+    qml/DuplicatesView.qml
     qml/TextButton.qml
     qml/CropOverlay.qml
     qml/DetailsPane.qml

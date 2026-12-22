@@ -225,7 +225,8 @@ Rectangle {
                     opacity: pane.measured ? 1 : 0.35
                     Behavior on opacity { NumberAnimation { duration: Theme.medium } }
                     readonly property var channels: ImageStats.histogram
-                    readonly property var inks: [Theme.red, Theme.green, Theme.blue]
+                    // Always red, green and blue: these are the channels, not the theme.
+                    readonly property var inks: [Qt.color("#f7768e"), Qt.color("#9ece6a"), Qt.color("#7aa2f7")]
                     onChannelsChanged: requestPaint()
                     onInksChanged: requestPaint()
                     onWidthChanged: requestPaint()

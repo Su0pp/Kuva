@@ -4,6 +4,7 @@
 #include "thumbnails.h"
 
 #include "bigimages.h"
+#include "colours.h"
 #include "scaledload.h"
 
 #include <QAtomicInt>
@@ -38,7 +39,7 @@ QImage makeThumbnail(const QString &path, int px)
         if (!pre.isNull()) {
             if (std::max(pre.width(), pre.height()) > px)
                 pre = pre.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
-            return pre.convertToFormat(QImage::Format_RGB32);
+            return toSrgb(pre).convertToFormat(QImage::Format_RGB32);
         }
     }
     QImageReader reader(path);
@@ -63,6 +64,7 @@ QImage makeThumbnail(const QString &path, int px)
         img = img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
     if (std::max(img.width(), img.height()) > px)
         img = img.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+    img = toSrgb(img);
     return img.convertToFormat(img.hasAlphaChannel() ? QImage::Format_ARGB32 : QImage::Format_RGB32);
 }
 
@@ -108,7 +110,7 @@ QImage Thumbnails::get(const QString &path, int size)
 
     QImage cached(file);
     if (!cached.isNull() && cached.text(QStringLiteral("Thumb::MTime")) == mtime)
-        return cached;
+        return toSrgb(cached);
     QImage failed(failFile);
     if (!failed.isNull() && failed.text(QStringLiteral("Thumb::MTime")) == mtime)
         return {};

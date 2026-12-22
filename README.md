@@ -37,6 +37,8 @@
 - Animated GIF, WebP, AVIF and JPEG XL play. EXIF orientation is respected.
 - SVGs stay sharp at any zoom: they are re-rendered at screen resolution as you zoom.
 - Transparent images sit on a checkerboard, a dark or a light background (your choice).
+- Colour profiles are respected: Display P3 photos from phones and Adobe RGB from cameras are
+  converted for the screen.
 - An optional ambient background: a soft, blurred glow of the image around it.
 
 **Formats**
@@ -58,6 +60,10 @@
   move and rotate have Undo, and existing files are never overwritten.
 - Sort by name (natural order: `img2` before `img10`), size, date or type, ascending or
   descending.
+- Search and filter the grid (Ctrl+F) by name, type and date, with or without subfolders.
+  Opening a result browses only the results until you say otherwise.
+- Find duplicates (D): identical files, the same picture in another size, format or quality,
+  or similar shots. Pick the ones to keep, or compare two side by side first.
 - Thumbnails use the shared [freedesktop.org thumbnail cache](https://specifications.freedesktop.org/thumbnail-spec/latest/),
   so ones made by other apps are reused, and Kuva's are reused by them.
 - Compare mode (K): two images side by side or under a draggable slider, with zoom and
@@ -141,7 +147,7 @@ sudo pacman -S --needed tesseract tesseract-data-eng   # optional: Copy text (ad
 ```sh
 sudo apt install qt6-base-dev qt6-declarative-dev qt6-shadertools-dev qml6-module-qtquick \
     qml6-module-qtquick-dialogs qml6-module-qtquick-shapes qml6-module-qtquick-window \
-    qml6-module-qtqml-workerscript qt6-svg-plugins qt6-image-formats-plugins cmake ninja-build g++
+    qml6-module-qtqml-workerscript libqt6svg6 qt6-image-formats-plugins cmake ninja-build g++
 sudo apt install tesseract-ocr   # optional: Copy text (add e.g. tesseract-ocr-fin)
 ```
 
@@ -212,6 +218,8 @@ In the grid:
 | Space | Select or deselect |
 | Shift + arrows / Home / End | Extend the selection |
 | Ctrl+A / Esc | Select all / clear the selection |
+| Ctrl+F or / | Search and filter |
+| D | Find duplicates |
 | Delete | Move the selected images to the Trash |
 | Ctrl+C | Copy the files |
 | Ctrl+R / Ctrl+Shift+R | Rotate the JPEGs right / left (lossless) |
@@ -275,6 +283,8 @@ src/
   markup.*          draws markup into the saved image
   ocr.*             reads text with tesseract (Copy text)
   batch.*           one action on many files (the grid's selection)
+  duplicates.*      finds copies and similar shots by looking at the pictures
+  colours.h         conversion between colour profiles
   imagestats.*      histogram, colour profile and transparency for the details pane
   actions.*         wallpaper, clipboard, trash
   shellstate.h      where NewShell keeps its state
