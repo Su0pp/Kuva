@@ -157,6 +157,8 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
             font.setWeight(QFont::Bold);
             const QFontMetricsF fm(font);
             QPainterPath digits;
+            // Some fonts draw a glyph as overlapping shapes (the 4 in Google Sans).
+            digits.setFillRule(Qt::WindingFill);
             digits.addText(QPointF(-fm.horizontalAdvance(number) / 2, fm.tightBoundingRect(QStringLiteral("0")).height() / 2), font, number);
             const double k = d * (number.size() > 1 ? 0.5 : 0.62) / 100;
             p.save();
@@ -198,6 +200,7 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
             font.setWeight(QFont::Bold);
             const QFontMetricsF fm(font);
             QPainterPath path;
+            path.setFillRule(Qt::WindingFill);
             path.addText(QPointF(num(m, "x"), num(m, "y") + fm.ascent()), font, text);
             // A soft halo keeps the text readable on busy pictures.
             const bool light = color.lightnessF() > 0.5;

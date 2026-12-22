@@ -61,6 +61,8 @@ public:
     static bool exportNow(const QVariantMap &options, QString *error);
     static bool rotateNow(const QString &path, int rotation, QString *error);
 
+    // Adjustments that suit this image, or an empty map if it needs none.
+    Q_INVOKABLE QVariantMap autoAdjust(const QString &path) const;
     Q_INVOKABLE void copyText(const QString &text) const;
     Q_INVOKABLE bool fileExists(const QString &path) const;
 

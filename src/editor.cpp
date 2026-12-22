@@ -256,6 +256,11 @@ Editor::Job Editor::exportJob(const QVariantMap &o)
     return job;
 }
 
+QVariantMap Editor::autoAdjust(const QString &path) const
+{
+    return autoAdjustments(Thumbnails::get(path, 256));
+}
+
 void Editor::exportImage(const QVariantMap &o)
 {
     start(exportJob(o), 2);
@@ -298,9 +303,10 @@ bool Editor::process(const Job &job, QString *error)
         reader.setAutoTransform(true);
         QImage img = reader.read();
         if (img.isNull()) { *error = reader.errorString(); return false; }
+        const int longest = std::max(img.width(), img.height());
         img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, job.marks, error);
         if (img.isNull()) return false;
-        img = applyAdjustments(img, job.adjust);
+        img = applyAdjustments(img, job.adjust, longest);
         Markup::annotate(img, job.marks, job.crop.isEmpty() ? QPointF() : QPointF(job.crop.toAlignedRect().topLeft()));
         if (job.longest > 0 && std::max(img.width(), img.height()) > job.longest)
             img = img.scaled(job.longest, job.longest, Qt::KeepAspectRatio, Qt::SmoothTransformation);

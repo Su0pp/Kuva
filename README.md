@@ -78,10 +78,12 @@
 - Kuva reads EXIF itself: JPEG, PNG, WebP, TIFF, TIFF-based RAW and HEIF/AVIF/JXL.
 
 **Editing**
-- Rotate, flip and crop (free or fixed ratios, with a thirds grid), with undo.
+- Rotate, flip and crop (free or fixed ratios, with a thirds grid), with undo and redo.
   Nothing touches the file until you save.
-- Colour adjustments (A): exposure, brightness, contrast, saturation and warmth, previewed
-  live on the GPU as you drag. Hold the compare button or `\` to see the original.
+- Colour adjustments (A): exposure, brightness, contrast, highlights, shadows, saturation,
+  warmth and sharpness, previewed live on the GPU as you drag. Auto picks a starting point,
+  and adjustments can be copied from one image to another, or applied to many at once when
+  exporting. Hold the compare button or `\` to see the original.
 - Markup (M): pen, highlighter, arrow, box, text and numbered steps in nine Tokyo Night
   colours and three sizes, plus blur and pixelate for hiding faces, names or numbers. Every
   mark can be changed afterwards: select it (V, or right-click) to move, resize, recolour,
@@ -102,6 +104,8 @@
 **Other actions**
 - Set as wallpaper (hyprpaper or swww, with a choice of monitor when you have several).
 - Copy the image or its path to the clipboard.
+- Colour picker (P): a magnifier shows the exact pixels, and a click copies the colour as
+  HEX, RGB or HSL. The last eight are kept.
 - Copy text from a picture (O): screenshots, documents, signs. Every word found is
   highlighted; drag across words to select them like text, double-click for a line, or
   copy it all. Reads with tesseract in the languages you pick in Settings; dark
@@ -197,6 +201,7 @@ If your launcher still shows a generic icon, refresh the icon cache
 | 1 | 100% |
 | F / F11 | Fullscreen (Esc leaves) |
 | S | Filmstrip on / off |
+| P | Colour picker |
 | O | Copy text from the picture (Ctrl+A selects all, Ctrl+C copies, Esc closes) |
 | G | All images (grid) |
 | I / Ctrl+I | Details pane |
@@ -237,9 +242,11 @@ While editing:
 | H / V | Flip horizontally / vertically |
 | C | Crop (Enter applies, Esc cancels) |
 | A | Colour adjustments |
+| Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste the adjustments (in edit mode) |
 | M | Markup (Enter when done) |
 | `\` (hold) | Show the original colours |
 | Ctrl+Z | Undo |
+| Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Ctrl+S | Save a copy |
 | Ctrl+Shift+S | Replace the original |
 | Esc | Stop editing |
@@ -255,6 +262,7 @@ In markup:
 | Ctrl+D | Duplicate the selected mark |
 | Delete | Delete the selected mark |
 | Ctrl+Z | Undo |
+| Ctrl+Shift+Z / Ctrl+Y | Redo |
 | Esc | Deselect, then leave markup |
 
 While comparing: ← / → change the right image, Shift+← / → the left one, X swaps sides,
@@ -300,6 +308,7 @@ src/
   ocr.*             reads text with tesseract (Copy text)
   batch.*           one action on many files (the grid's selection)
   duplicates.*      finds copies and similar shots by looking at the pictures
+  colourpicker.*    exact pixel colours for the picker
   colours.h         conversion between colour profiles
   imagestats.*      histogram, colour profile and transparency for the details pane
   actions.*         wallpaper, clipboard, trash

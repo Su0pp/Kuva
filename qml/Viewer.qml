@@ -68,6 +68,8 @@ Item {
     readonly property var shownCrop: current.crop
     // Shows the picture without its colour adjustments (hold to compare).
     property bool adjustBypass: false
+    // Colours are being picked: clicks belong to the picker.
+    property bool picking: false
     // While cropping the whole image is shown, with room around it for the handles.
     property bool cropping: false
     readonly property real inset: cropping ? 88 : 0
@@ -316,6 +318,12 @@ Item {
             property real contrast: box.adj ? box.adj.contrast / 100 : 0
             property real saturation: box.adj ? box.adj.saturation / 100 : 0
             property real warmth: box.adj ? box.adj.warmth / 100 : 0
+            property real highlights: box.adj ? (box.adj.highlights || 0) / 100 : 0
+            property real shadows: box.adj ? (box.adj.shadows || 0) / 100 : 0
+            property real sharpness: box.adj ? (box.adj.sharpness || 0) / 100 : 0
+            // sharpnessReach() in src/adjust.cpp, from image pixels to the box's texture.
+            readonly property real px: Math.max(1, Math.min(8, Math.max(box.content.fullW, box.content.fullH) / 2500)) * box.content.k
+            property vector2d reach: Qt.vector2d(px / Math.max(1, box.width), px / Math.max(1, box.height))
             fragmentShader: "qrc:/Kuva/adjust.frag.qsb"
         }
     }
@@ -777,6 +785,7 @@ Item {
                 flingX.restart(); flingY.restart()
             }
             onDoubleClicked: (m) => {
+                if (view.picking) return  // two quick picks
                 if (view.mode !== "fit" || view.targetZoom !== view.fitZoom)
                     view.setMode("fit", true)
                 else

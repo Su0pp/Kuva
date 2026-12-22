@@ -4,8 +4,8 @@
 import QtQuick
 import Kuva
 
-// Colour adjustments in edit mode: a slider each for exposure, brightness, contrast,
-// saturation and warmth, from -100 to 100. The viewer shows them as you drag.
+// Colour adjustments in edit mode: a slider each, from -100 to 100, that the viewer shows
+// as you drag, and buttons to let Kuva choose or to carry them over to another image.
 Rectangle {
     id: pane
     // The current adjustments ({ exposure, … }) or null for none.
@@ -16,14 +16,21 @@ Rectangle {
     signal released()
     signal resetRequested()
     signal closeRequested()
+    signal autoRequested()
+    signal copyRequested()
+    signal pasteRequested()
+    property bool canPaste: false
 
     color: Theme.bg
     readonly property var items: [
         { key: "exposure", name: qsTr("Exposure"), icon: Icons.exposure },
         { key: "brightness", name: qsTr("Brightness"), icon: Icons.sun },
         { key: "contrast", name: qsTr("Contrast"), icon: Icons.contrast },
+        { key: "highlights", name: qsTr("Highlights"), icon: Icons.highlights },
+        { key: "shadows", name: qsTr("Shadows"), icon: Icons.shadows },
         { key: "saturation", name: qsTr("Saturation"), icon: Icons.saturation },
-        { key: "warmth", name: qsTr("Warmth"), icon: Icons.warmth }
+        { key: "warmth", name: qsTr("Warmth"), icon: Icons.warmth },
+        { key: "sharpness", name: qsTr("Sharpness"), icon: Icons.sharpness }
     ]
     function valueOf(key) { return adj && adj[key] !== undefined ? adj[key] : 0 }
     function signedText(v) { v = Math.round(v); return v > 0 ? "+" + v : v.toString() }
@@ -47,7 +54,17 @@ Rectangle {
             font.pixelSize: Theme.textHeadline - 4
             font.weight: Font.Medium
         }
+        TextButton {
+            anchors.right: closeButton.left
+            anchors.rightMargin: 4
+            anchors.verticalCenter: parent.verticalCenter
+            kind: "tonal"
+            icon: Icons.auto_fix
+            text: qsTr("Auto")
+            onClicked: pane.autoRequested()
+        }
         IconButton {
+            id: closeButton
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
@@ -83,7 +100,7 @@ Rectangle {
                     required property var modelData
                     readonly property real value: pane.valueOf(modelData.key)
                     width: col.width
-                    height: 92
+                    height: 86
                     radius: Theme.radiusXL - 8
                     color: Theme.surface
 
@@ -136,7 +153,7 @@ Rectangle {
                     }
                     Slider {
                         x: 18
-                        y: 50
+                        y: 46
                         width: parent.width - 36
                         from: -100
                         to: 100
@@ -172,6 +189,20 @@ Rectangle {
             enabled: pane.adj !== null
             checked: pressed
             tip: qsTr("Hold to see the original (\\)")
+        }
+        IconButton {
+            anchors.verticalCenter: parent.verticalCenter
+            icon: Icons.copy
+            enabled: pane.adj !== null
+            tip: qsTr("Copy these adjustments (Ctrl+Shift+C)")
+            onClicked: pane.copyRequested()
+        }
+        IconButton {
+            anchors.verticalCenter: parent.verticalCenter
+            icon: Icons.paste
+            enabled: pane.canPaste
+            tip: qsTr("Paste adjustments from another image (Ctrl+Shift+V)")
+            onClicked: pane.pasteRequested()
         }
     }
 }

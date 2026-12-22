@@ -134,6 +134,7 @@ Window {
         case "export": openExport(); break
         case "trash": trashCurrent(); break
         case "copyText": startReading(); break
+        case "pickColour": togglePicker(); break
         }
     }
     function setWallpaper(monitor) {
@@ -417,9 +418,11 @@ Window {
     readonly property bool paneOpen: paneWanted && haveImage
 
     // ---- Editing ----
-    // Edits live on the viewer until saved; `history` holds earlier states for undo.
+    // Edits live on the viewer until saved; `history` holds earlier states for undo,
+    // and `undone` the ones stepped back from, for redo.
     property bool editing: false
     property var history: []
+    property var undone: []
     readonly property bool canEdit: viewer.hasImage && !ImageList.currentAnimated && ImageList.currentInfo.vector !== true
     readonly property bool dirty: {
         const e = viewer.edit
@@ -437,13 +440,14 @@ Window {
         if (gridOpen || slideshow)
             return
         if (reading) endReading()
+        picking = false
         if (!canEdit) {
             toast.show(ImageList.currentAnimated ? qsTr("Animated images can't be edited")
                      : ImageList.currentInfo.vector ? qsTr("Vector images can't be edited") : qsTr("Nothing to edit"))
             return
         }
         editing = true
-        history = []
+        forgetHistory()
         confirmReplace = false
         poke()
     }
@@ -458,7 +462,7 @@ Window {
         if (marking) endMarkup()
         editing = false
         adjustOpen = false
-        history = []
+        forgetHistory()
         confirmReplace = false
         escArmed = false
     }
@@ -477,38 +481,85 @@ Window {
     }
     function setAdjust(key, value) {
         if (!adjustGesture) {
-            history = history.concat([viewer.edit])
+            remember()
             adjustGesture = true
             confirmReplace = false
         }
         adjustSettle.restart()
-        const a = Object.assign({ exposure: 0, brightness: 0, contrast: 0, saturation: 0, warmth: 0 }, viewer.edit.adj || {})
+        const a = Object.assign({}, noAdjust, viewer.edit.adj || {})
         a[key] = Math.round(value)
-        const any = a.exposure || a.brightness || a.contrast || a.saturation || a.warmth
+        const any = Object.keys(noAdjust).some(k => a[k] !== 0)
         viewer.setEdit(editWith({ adj: any ? a : null }))
     }
+    readonly property var noAdjust: ({ exposure: 0, brightness: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0, warmth: 0, sharpness: 0 })
+    // All of them at once, as one undo step.
+    function setAllAdjust(a) {
+        endAdjustGesture()
+        remember()
+        confirmReplace = false
+        viewer.setEdit(editWith({ adj: a }))
+    }
+    function autoAdjust() {
+        const a = Editor.autoAdjust(ImageList.currentPath)
+        if (Object.keys(a).length === 0) { toast.show(qsTr("Looks balanced as it is")); return }
+        // Warmth and sharpness are a matter of taste: left as they are.
+        const old = viewer.edit.adj || noAdjust
+        setAllAdjust(Object.assign({}, noAdjust, a, { warmth: old.warmth || 0, sharpness: old.sharpness || 0 }))
+    }
+    // Adjustments carried from one image to another; kept until others are copied.
+    property var copiedAdjust: {
+        try { return JSON.parse(String(Settings.value("adjust/copied", "null"))) } catch (e) { return null }
+    }
+    function copyAdjust() {
+        if (!viewer.edit.adj) return
+        copiedAdjust = Object.assign({}, viewer.edit.adj)
+        Settings.setValue("adjust/copied", JSON.stringify(copiedAdjust))
+        toast.show(qsTr("Copied the adjustments"))
+    }
+    function pasteAdjust() { if (copiedAdjust) setAllAdjust(Object.assign({}, noAdjust, copiedAdjust)) }
     function endAdjustGesture() { adjustGesture = false; adjustSettle.stop() }
     function resetAdjust() {
         if (viewer.edit.adj) {
             endAdjustGesture()
-            history = history.concat([viewer.edit])
+            remember()
             viewer.setEdit(editWith({ adj: null }))
         }
     }
     function pushEdit(e) {
-        history = history.concat([viewer.edit])
+        remember()
         viewer.setEdit(e)
         confirmReplace = false
         viewer.setMode("fit", true)
     }
+    // Called before every change: a new edit makes the undone ones unreachable.
+    function remember() {
+        history = history.concat([viewer.edit])
+        undone = []
+    }
+    function forgetHistory() { history = []; undone = [] }
     function undo() {
         endAdjustGesture()
+        markup.commitText()
         if (history.length === 0)
             return
-        const h = history.slice()
-        const e = h.pop()
+        const e = history[history.length - 1]
+        undone = undone.concat([viewer.edit])
+        history = history.slice(0, -1)
+        stepTo(e)
+    }
+    function redo() {
+        endAdjustGesture()
+        markup.commitText()
+        if (undone.length === 0)
+            return
+        const e = undone[undone.length - 1]
+        history = history.concat([viewer.edit])
+        undone = undone.slice(0, -1)
+        stepTo(e)
+    }
+    function stepTo(e) {
         const was = viewer.edit
-        history = h
+        confirmReplace = false
         markup.deselect()
         viewer.setEdit(e)
         // Only a change of shape needs a new look at the whole picture.
@@ -600,6 +651,7 @@ Window {
             toast.show(qsTr("Copying text needs tesseract (and a language pack, e.g. tesseract-data-eng)"))
             return
         }
+        picking = false
         reading = true
         const key = ImageList.currentPath + "|" + ocrLangs.join("+") + "|" + ImageList.currentInfo.bytes + "|" + ImageList.revision
         if (key === ocrKey)
@@ -642,9 +694,38 @@ Window {
             toast.show(qsTr("Couldn't read the text: %1").arg(message))
         }
     }
-    onSlideshowChanged: if (slideshow && reading) endReading()
-    onComparingChanged: if (comparing && reading) endReading()
-    onGridOpenChanged: if (gridOpen && reading) endReading()
+    onSlideshowChanged: if (slideshow) { if (reading) endReading(); picking = false }
+    onComparingChanged: if (comparing) { if (reading) endReading(); picking = false }
+    onGridOpenChanged: if (gridOpen) { if (reading) endReading(); picking = false }
+
+    // ---- Colour picker ----
+    property bool picking: false
+    property string pickFormat: String(Settings.value("picker/format", "hex"))
+    onPickFormatChanged: Settings.setValue("picker/format", pickFormat)
+    // The last few, newest first, as "#aarrggbb".
+    property var pickedColours: {
+        const s = String(Settings.value("picker/recent", ""))
+        return s === "" ? [] : s.split(",")
+    }
+    function togglePicker() {
+        if (!picking && (!haveImage || gridOpen || slideshow || comparing || editing)) return
+        if (reading) endReading()
+        picking = !picking
+        root.forceActiveFocus()
+    }
+    function copyColour(c) {
+        const text = ColourPicker.text(c, pickFormat)
+        Editor.copyText(text)
+        toast.show(qsTr("Copied %1").arg(text))
+    }
+    function pickColour(c) {
+        const id = c.toString()
+        pickedColours = [id].concat(pickedColours.filter(o => o !== id)).slice(0, 8)
+        Settings.setValue("picker/recent", pickedColours.join(","))
+        copyColour(c)
+    }
+    Binding { target: ColourPicker; property: "path"; value: win.picking ? ImageList.currentPath : "" }
+    Connections { target: ImageList; function onRevisionChanged() { if (win.picking) ColourPicker.refresh() } }
 
     // ---- Markup ----
     property bool marking: false
@@ -667,14 +748,14 @@ Window {
         marking = false
     }
     function addMark(m) {
-        history = history.concat([viewer.edit])
+        remember()
         confirmReplace = false
         viewer.setEdit(editWith({ marks: (viewer.edit.marks || []).concat([m]) }))
     }
     // The marks with something changed; `begin` starts a new undo step.
     function setMarks(marks, begin) {
         if (begin) {
-            history = history.concat([viewer.edit])
+            remember()
             confirmReplace = false
         }
         viewer.setEdit(editWith({ marks: marks.length > 0 ? marks : null }))
@@ -715,6 +796,8 @@ Window {
         c.width = Math.min(c.width, W - c.x)
         c.height = Math.min(c.height, H - c.y)
         const whole = c.x <= 0 && c.y <= 0 && c.width >= W - 1 && c.height >= H - 1
+        // Nothing cut away: not a step worth undoing.
+        if (whole && viewer.edit.crop === null) { cancelCrop(); return }
         viewer.cropping = false
         pushEdit(editWith({ crop: whole ? null : c }))
     }
@@ -760,7 +843,7 @@ Window {
             win.editing = false
             win.adjustOpen = false
             win.marking = false
-            win.history = []
+            win.forgetHistory()
             const lossless = message === "lossless"
             if (win.savingReplace) {
                 ImageList.reloadCurrent()
@@ -871,6 +954,7 @@ Window {
             visible: win.haveImage
             hideCursor: win.fullscreen && !win.chromeShown
             backdrop: win.backdrop
+            picking: win.picking
             adjustBypass: win.editing && (adjustPane.comparing || win.compareHeld)
             onActivity: { win.driver = viewer; win.poke() }
         }
@@ -1000,6 +1084,14 @@ Window {
             onTypingFinished: root.forceActiveFocus()
         }
 
+        PickerOverlay {
+            anchors.fill: viewer
+            view: viewer
+            active: win.picking
+            covered: pickHover.hovered
+            onPicked: (c) => win.pickColour(c)
+        }
+
         TextOverlay {
             id: textLayer
             anchors.fill: viewer
@@ -1120,7 +1212,7 @@ Window {
         Pill {
             id: bar
             anchors.horizontalCenter: parent.horizontalCenter
-            readonly property bool shown: win.chromeShown && win.haveImage && !win.editing && !win.slideshow && !win.comparing && !win.reading
+            readonly property bool shown: win.chromeShown && win.haveImage && !win.editing && !win.slideshow && !win.comparing && !win.reading && !win.picking
             y: shown ? parent.height - height - Theme.edge : parent.height + 8
             opacity: shown ? 1 : 0
             padding: 6
@@ -1294,6 +1386,71 @@ Window {
             Item { width: 2; height: 1 }
         }
 
+        // ---- Colour picker toolbar (replaces the toolbar while picking) ----
+        Pill {
+            id: pickBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: win.picking ? parent.height - height - Theme.edge : parent.height + 8
+            opacity: win.picking ? 1 : 0
+            visible: opacity > 0
+            padding: 6
+            spacing: 2
+            Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+            // Clicks between the buttons are not picks.
+            TapHandler { gesturePolicy: TapHandler.ReleaseWithinBounds }
+            HoverHandler { id: pickHover }
+
+            IconButton { icon: Icons.close; tip: qsTr("Done (Esc)"); onClicked: win.togglePicker() }
+            Item { width: 4; height: 1 }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: win.pickedColours.length === 0
+                leftPadding: 8
+                rightPadding: 12
+                text: ColourPicker.ready ? qsTr("Click a colour to copy it") : qsTr("Loading…")
+                color: Theme.text
+                font.family: Theme.font
+                font.pixelSize: Theme.textBody
+            }
+            Repeater {
+                model: win.pickedColours
+                delegate: Item {
+                    id: swatch
+                    required property string modelData
+                    width: 36; height: 36
+                    anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: pickMouse.pressed ? 22 : pickMouse.containsMouse ? 28 : 26; height: width
+                        radius: pickMouse.containsMouse ? 9 : width / 2
+                        color: swatch.modelData
+                        border.color: Theme.outline
+                        border.width: 1
+                        Behavior on width { NumberAnimation { duration: Theme.fast } }
+                        Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                    }
+                    MouseArea {
+                        id: pickMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: win.copyColour(Qt.color(swatch.modelData))
+                    }
+                    Tooltip { text: ColourPicker.text(Qt.color(swatch.modelData), win.pickFormat); shown: pickMouse.containsMouse }
+                }
+            }
+            Divider {}
+            Item { width: 6; height: 1 }
+            ButtonGroup {
+                anchors.verticalCenter: parent.verticalCenter
+                options: [{ id: "hex", label: "HEX" }, { id: "rgb", label: "RGB" }, { id: "hsl", label: "HSL" }]
+                value: win.pickFormat
+                onPicked: (id) => win.pickFormat = id
+            }
+            Item { width: 2; height: 1 }
+        }
+
         // ---- Edit toolbar (replaces the toolbar while editing) ----
         Pill {
             id: editBar
@@ -1329,6 +1486,7 @@ Window {
                 Divider {}
                 Item { width: 6; height: 1 }
                 IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0; onClicked: win.undo() }
+                IconButton { icon: Icons.redo; tip: qsTr("Redo (Ctrl+Shift+Z)"); enabled: win.undone.length > 0; onClicked: win.redo() }
                 IconButton { icon: Icons.reset; tip: qsTr("Reset all edits"); enabled: win.dirty; onClicked: win.resetEdits() }
                 IconButton { icon: Icons.export_icon; tip: qsTr("Export… (Ctrl+Shift+E)"); onClicked: win.openExport() }
                 Item { width: 10; height: 1 }
@@ -1459,6 +1617,7 @@ Window {
                 Item { width: 6; height: 1 }
                 IconButton { icon: Icons.trash; tip: qsTr("Delete the selected mark (Del)"); enabled: markup.pickedMark !== null; onClicked: markup.remove() }
                 IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0; onClicked: win.undo() }
+                IconButton { icon: Icons.redo; tip: qsTr("Redo (Ctrl+Shift+Z)"); enabled: win.undone.length > 0; onClicked: win.redo() }
                 Item { width: 4; height: 1 }
                 TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Done"); onClicked: win.endMarkup() }
                 Item { width: 2; height: 1 }
@@ -1494,7 +1653,7 @@ Window {
         // ---- Filmstrip ----
         Rectangle {
             id: strip
-            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing && !win.reading
+            readonly property bool shown: win.stripWanted && win.chromeShown && ImageList.count > 1 && !win.editing && !win.slideshow && !win.comparing && !win.reading && !win.picking
             readonly property real thumb: 56
             anchors.horizontalCenter: parent.horizontalCenter
             width: Math.min(parent.width - 2 * (Theme.edge + 56 + 16), ImageList.count * (thumb + 8) + 24)
@@ -1732,7 +1891,7 @@ Window {
             }
             property bool shown: false
             anchors.horizontalCenter: parent.horizontalCenter
-            y: shown ? (win.gridOpen ? (gridPage.barShown ? parent.height - gridPage.barHeight - Theme.edge : parent.height - Theme.edge)
+            y: shown ? (win.picking ? parent.height - pickBar.height - Theme.edge : win.reading ? parent.height - textBar.height - Theme.edge : win.gridOpen ? (gridPage.barShown ? parent.height - gridPage.barHeight - Theme.edge : parent.height - Theme.edge)
                         : strip.opacity > 0.5 ? strip.y : bar.opacity > 0.5 ? bar.y : editBar.opacity > 0.5 ? editBar.y
                         : slideBar.opacity > 0.5 ? slideBar.y : cmpBar.opacity > 0.5 ? cmpBar.y : parent.height - Theme.edge) - height - 12
                      : parent.height + 8
@@ -1804,6 +1963,10 @@ Window {
         onAdjusted: (key, value) => win.setAdjust(key, value)
         onReleased: win.endAdjustGesture()
         onResetRequested: win.resetAdjust()
+        canPaste: win.copiedAdjust !== null
+        onAutoRequested: win.autoAdjust()
+        onCopyRequested: win.copyAdjust()
+        onPasteRequested: win.pasteAdjust()
         onCloseRequested: win.adjustOpen = false
     }
 
@@ -1822,6 +1985,7 @@ Window {
         srcW: win.editing && win.dirty ? viewer.imgW : viewer.current.naturalW
         srcH: win.editing && win.dirty ? viewer.imgH : viewer.current.naturalH
         onCloseRequested: { exportPage.open = false; if (win.gridOpen) gridPage.focusGrid(); else root.forceActiveFocus() }
+        copiedAdjust: win.copiedAdjust
         onBatchRequested: (paths, o) => { exportPage.closeRequested(); Batch.exportAll(paths, o) }
         onExportRequested: (o) => {
             const e = viewer.edit
@@ -1862,7 +2026,7 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequences: ["F", "F11"]; onActivated: win.toggleFullscreen() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open && !win.reading)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing && !win.slideshow && !menu.open && !win.reading && !win.picking)); sequence: "Escape"; onActivated: if (win.fullscreen) win.showNormal() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.slideshow && !menu.open)); sequence: "Escape"; onActivated: win.stopSlideshow() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (menu.open)); sequence: "Escape"; onActivated: menu.close() }
     Shortcut { enabled: !win.overlayOpen; sequences: ["I", "Ctrl+I"]; onActivated: win.paneWanted = !win.paneWanted }
@@ -1876,6 +2040,12 @@ Window {
     Shortcut { enabled: !win.overlayOpen && win.reading && !menu.open; sequence: "Escape"; onActivated: win.endReading() }
     Shortcut { enabled: !win.overlayOpen && win.reading; sequence: "Ctrl+C"; onActivated: win.copyRead() }
     Shortcut { enabled: !win.overlayOpen && win.reading; sequence: "Ctrl+A"; onActivated: textLayer.selectAll() }
+    // Colour picker
+    Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen && !win.slideshow && !win.comparing && !menu.open; sequence: "P"; onActivated: win.togglePicker() }
+    Shortcut { enabled: !win.overlayOpen && win.picking && !menu.open; sequence: "Escape"; onActivated: win.togglePicker() }
+    // Adjustments from one image to another
+    Shortcut { enabled: !win.overlayOpen && win.tools; sequence: "Ctrl+Shift+C"; onActivated: win.copyAdjust() }
+    Shortcut { enabled: !win.overlayOpen && win.tools; sequence: "Ctrl+Shift+V"; onActivated: win.pasteAdjust() }
     Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
     // Edit mode
     readonly property bool tools: editing && !cropping && !marking
@@ -1898,6 +2068,7 @@ Window {
     Shortcut { enabled: win.markKeys; sequence: "7"; onActivated: win.markTool = "blur" }
     Shortcut { enabled: win.markKeys; sequence: "8"; onActivated: win.markTool = "pixelate" }
     Shortcut { enabled: win.markKeys; sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: win.markKeys; sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; onActivated: win.redo() }
     Shortcut { enabled: win.markKeys; sequence: "Escape"; onActivated: markup.pickedMark ? markup.deselect() : win.endMarkup() }
     Shortcut { enabled: win.markKeys; sequences: ["Return", "Enter", "M"]; onActivated: win.endMarkup() }
     // The picked mark
@@ -1913,6 +2084,7 @@ Window {
     Shortcut { enabled: win.pickedKeys; sequence: "Shift+Up"; onActivated: markup.nudge(0, -1, true) }
     Shortcut { enabled: win.pickedKeys; sequence: "Shift+Down"; onActivated: markup.nudge(0, 1, true) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; onActivated: win.redo() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Escape"; onActivated: win.escapeEdit() }

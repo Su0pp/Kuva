@@ -15,6 +15,9 @@ struct Adjustments
     float contrast = 0;
     float saturation = 0;
     float warmth = 0;
+    float highlights = 0;
+    float shadows = 0;
+    float sharpness = 0;
 
     // From the viewer's edit (values -100..100); missing keys count as 0.
     static Adjustments fromMap(const QVariantMap &map);
@@ -22,4 +25,12 @@ struct Adjustments
 };
 
 // Returns the adjusted image, 8 or 16 bits per channel like the input, alpha kept.
-QImage applyAdjustments(const QImage &image, const Adjustments &a);
+// `longest` is the longest side before cropping, which sharpness goes by (0: the image's own).
+QImage applyAdjustments(const QImage &image, const Adjustments &a, int longest = 0);
+
+// How far apart sharpness looks, in image pixels. The same in Viewer.qml.
+float sharpnessReach(int longest);
+
+// A starting point for a picture (a thumbnail will do): exposure, brightness, contrast,
+// highlights, shadows and saturation as in the viewer's edit; empty if it looks fine as it is.
+QVariantMap autoAdjustments(const QImage &image);

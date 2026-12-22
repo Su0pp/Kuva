@@ -31,6 +31,9 @@ Item {
     property int quality: Number(Settings.value("export/quality", 90))
     property string metadata: String(Settings.value("export/metadata", "nolocation"))
     property bool applyEdits: true
+    // Adjustments copied from an image, for all the exported ones; off until asked for.
+    property var copiedAdjust: null
+    property bool pasteAdjust: false
     property bool customSize: false
     property string folder: ""
     property string baseName: ""
@@ -80,6 +83,7 @@ Item {
         customSize = [0, 3840, 2560, 1920, 1280].indexOf(longest) < 0
         sizeField.text = customSize ? String(longest) : ""
         applyEdits = true
+        pasteAdjust = false
         open = true
         suggestName()
     }
@@ -91,7 +95,8 @@ Item {
         Settings.setValue("export/metadata", metadata)
         if (many) {
             batchRequested(batch, { folder: folder, suffix: baseName, format: current.id, ext: current.ext,
-                                    longest: longest, quality: quality, metadata: metadata })
+                                    longest: longest, quality: quality, metadata: metadata,
+                                    adjust: pasteAdjust && copiedAdjust ? copiedAdjust : {} })
             return
         }
         exportRequested({ path: ImageList.currentPath, target: target, format: current.id,
@@ -300,6 +305,25 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         checked: page.applyEdits
                         onToggled: page.applyEdits = !checked
+                    }
+                }
+
+                Item {
+                    visible: page.many && page.copiedAdjust !== null
+                    width: parent.width
+                    height: 56
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Apply the copied adjustments")
+                        color: Theme.text
+                        font.family: Theme.font
+                        font.pixelSize: Theme.textBody + 1
+                    }
+                    Switch {
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        checked: page.pasteAdjust
+                        onToggled: page.pasteAdjust = !checked
                     }
                 }
 

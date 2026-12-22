@@ -268,6 +268,14 @@ Item {
         anchors.fill: parent
         visible: root.hasAnnotations || root.draft !== null
 
+        // Not fillText(): it leaves holes where the shapes of a glyph overlap, as in the
+        // 4 of Google Sans.
+        function glyphs(ctx, text, x, y) {
+            ctx.beginPath()
+            ctx.text(text, x, y)
+            ctx.fillRule = Qt.WindingFill
+            ctx.fill()
+        }
         function penPath(ctx, pts) {
             const n = pts.length / 2
             ctx.beginPath()
@@ -311,7 +319,7 @@ Item {
                 ctx.font = "bold 100px '" + root.fontFamily + "'"
                 ctx.textBaseline = "alphabetic"
                 ctx.fillStyle = light ? "#16161e" : "#ffffff"
-                ctx.fillText(t, -metrics.advanceWidth(t) / 2, digit.tightBoundingRect.height / 2)
+                glyphs(ctx, t, -metrics.advanceWidth(t) / 2, digit.tightBoundingRect.height / 2)
                 ctx.restore()
             } else if (m.type === "arrow") {
                 const dx = m.x2 - m.x1, dy = m.y2 - m.y1
@@ -352,7 +360,7 @@ Item {
                 ctx.lineWidth = m.size * 0.14
                 ctx.strokeText(m.text, m.x, by)
                 ctx.fillStyle = m.color
-                ctx.fillText(m.text, m.x, by)
+                glyphs(ctx, m.text, m.x, by)
             }
         }
         onPaint: {

@@ -50,6 +50,7 @@ Item {
         { id: "copyImage", icon: Icons.copy_image, text: qsTr("Copy image"), hint: "Ctrl+C" },
         { id: "copyPath", icon: Icons.link, text: qsTr("Copy path"), hint: "Ctrl+Shift+C" },
         { id: "copyText", icon: Icons.text_scan, text: qsTr("Copy text"), hint: "O" },
+        { id: "pickColour", icon: Icons.picker, text: qsTr("Pick a colour"), hint: "P" },
         { id: "showFolder", icon: Icons.folder_show, text: qsTr("Show in folder"), hint: "" },
         { id: "-" },
         { id: "ambient", icon: Icons.ambient, text: qsTr("Ambient background"), hint: "A", toggle: true, on: ambientOn },
