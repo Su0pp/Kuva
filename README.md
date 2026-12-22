@@ -117,13 +117,15 @@
   and the theme fades over live when the wallpaper changes. Or keep plain Tokyo Night.
 - Material 3 Expressive details: buttons that squeeze when pressed, shape-morphing loading
   indicators, a wavy slideshow progress bar, spring-based motion.
+- Opening and choosing folders goes through the system's file picker (xdg-desktop-portal),
+  with Qt's own dialog where there is none.
 - A settings page (Ctrl+,) for the default zoom, mouse wheel behaviour (zoom or change
   image), looping, slideshow timing, save quality and more. Everything is remembered.
 
 ## Dependencies
 
 Required:
-- Qt 6.4 or newer: Base (Gui), Declarative (Qml, Quick), and the Qt Quick Dialogs and
+- Qt 6.4 or newer: Base (Gui, DBus), Declarative (Qml, Quick), and the Qt Quick Dialogs and
   Qt Quick Shapes modules
 - Qt SVG (for SVG images and the app icon)
 - Qt Shader Tools (build time only, for the adjustment preview shader)
@@ -133,6 +135,8 @@ Optional:
 - **Qt Image Formats**: WebP, TIFF, TGA, ICNS and more
 - **KImageFormats** (KF6): AVIF, HEIC/HEIF, JPEG XL, QOI, PSD, XCF, EXR; with **LibRaw**,
   camera RAW decoding
+- **xdg-desktop-portal** and a backend with a file picker (such as Kansio,
+  xdg-desktop-portal-gtk or -kde): for the system's file picker
 - **hyprpaper** or **swww**: for "Set as wallpaper"
 - **ffmpeg**: lets wallpaper colours work with video wallpapers
 - **tesseract** and its language data: for "Copy text" (found at run time, no rebuild
@@ -308,6 +312,7 @@ src/
   ocr.*             reads text with tesseract (Copy text)
   batch.*           one action on many files (the grid's selection)
   duplicates.*      finds copies and similar shots by looking at the pictures
+  systempicker.*    the system's file picker, through xdg-desktop-portal
   colourpicker.*    exact pixel colours for the picker
   colours.h         conversion between colour profiles
   imagestats.*      histogram, colour profile and transparency for the details pane

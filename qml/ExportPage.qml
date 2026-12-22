@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
-import QtQuick.Dialogs
 import Kuva
 
 // Export (Ctrl+Shift+E): another format, a smaller size, a quality, and how much metadata
@@ -103,11 +102,12 @@ Item {
                           longest: longest, quality: quality, metadata: metadata, applyEdits: applyEdits && hasEdits })
     }
 
-    FolderDialog {
+    PathDialog {
         id: folderDialog
+        directory: true
         title: qsTr("Export to")
-        currentFolder: "file://" + page.folder
-        onAccepted: page.folder = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
+        folder: page.folder
+        onPicked: (path) => page.folder = path
     }
 
     Rectangle {

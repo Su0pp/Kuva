@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
-import QtQuick.Dialogs
 import Kuva
 
 // Every image in the folder as a grid of thumbnails. Click or Enter opens one.
@@ -84,16 +83,16 @@ Rectangle {
         if (folderDialog.paths.length === 0) return
         folderDialog.move = move
         const last = String(Settings.value("batch/folder", ""))
-        folderDialog.currentFolder = "file://" + encodeURI(last !== "" ? last : ImageList.folder)
+        folderDialog.folder = last !== "" ? last : ImageList.folder
         folderDialog.open()
     }
-    FolderDialog {
+    PathDialog {
         id: folderDialog
+        directory: true
         property bool move: false
         property var paths: []
         title: move ? qsTr("Move to") : qsTr("Copy to")
-        onAccepted: {
-            const dir = decodeURIComponent(selectedFolder.toString().replace(/^file:\/\//, ""))
+        onPicked: (dir) => {
             Settings.setValue("batch/folder", dir)
             if (move && paths.every(p => p.substring(0, p.lastIndexOf("/")) === dir)) { page.message(qsTr("They are in that folder already")); return }
             if (!Batch.transfer(paths, dir, move)) page.message(qsTr("Couldn't use that folder"))

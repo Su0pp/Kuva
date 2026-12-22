@@ -3,7 +3,6 @@
 
 import QtQuick
 import QtQuick.Window
-import QtQuick.Dialogs
 import Kuva
 
 Window {
@@ -2003,12 +2002,12 @@ Window {
 
     readonly property bool compact: root.width < 980
 
-    FileDialog {
+    PathDialog {
         id: dialog
         title: qsTr("Open image")
         nameFilters: ImageList.nameFilters
-        currentFolder: ImageList.folder !== "" ? "file://" + ImageList.folder : ""
-        onAccepted: win.openPath(selectedFile.toString())
+        folder: ImageList.folder
+        onPicked: (path) => win.openPath(path)
     }
 
     // ---- Keys ----

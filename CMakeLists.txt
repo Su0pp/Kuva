@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.15.1 LANGUAGES CXX)
+project(kuva VERSION 0.15.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Gui Qml Quick ShaderTools)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui DBus Qml Quick ShaderTools)
 qt_standard_project_setup()
 
 qt_add_executable(kuva
@@ -22,6 +22,7 @@ qt_add_executable(kuva
     src/duplicates.h src/duplicates.cpp
     src/colours.h
     src/colourpicker.h src/colourpicker.cpp
+    src/systempicker.h src/systempicker.cpp
     src/shellstate.h src/scaledload.h
     src/actions.h src/actions.cpp
     src/colorscheme.h src/colorscheme.cpp
@@ -60,6 +61,7 @@ set(KUVA_QML
     qml/MarkupOverlay.qml
     qml/TextOverlay.qml
     qml/PickerOverlay.qml
+    qml/PathDialog.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.
@@ -88,7 +90,7 @@ qt_add_shaders(kuva "kuva_shaders"
     FILES shaders/adjust.frag shaders/blur.frag
 )
 
-target_link_libraries(kuva PRIVATE Qt6::Gui Qt6::Qml Qt6::Quick)
+target_link_libraries(kuva PRIVATE Qt6::Gui Qt6::DBus Qt6::Qml Qt6::Quick)
 
 include(GNUInstallDirs)
 install(TARGETS kuva RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
