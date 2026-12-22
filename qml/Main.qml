@@ -507,9 +507,12 @@ Window {
             return
         const h = history.slice()
         const e = h.pop()
+        const was = viewer.edit
         history = h
+        markup.deselect()
         viewer.setEdit(e)
-        viewer.setMode("fit", true)
+        // Only a change of shape needs a new look at the whole picture.
+        if (e.rot !== was.rot || e.crop !== was.crop) viewer.setMode("fit", true)
     }
     function resetEdits() { if (dirty) pushEdit(viewer.noEdit) }
     function rotateBy(d) {
@@ -546,14 +549,14 @@ Window {
             return marks
         return marks.map(m => {
             const n = Object.assign({}, m)
-            if (m.type === "pen") {
+            if (m.points) {
                 n.points = []
                 for (let i = 0; i < m.points.length; i += 2)
                     n.points.push(...f(m.points[i], m.points[i + 1]))
             } else if (m.type === "arrow") {
                 [n.x1, n.y1] = f(m.x1, m.y1)
                 ;[n.x2, n.y2] = f(m.x2, m.y2)
-            } else if (m.type === "text") {
+            } else if (m.type === "text" || m.type === "step") {
                 [n.x, n.y] = f(m.x, m.y)
             } else {
                 const a = f(m.x, m.y), b = f(m.x + m.w, m.y + m.h)
@@ -648,13 +651,15 @@ Window {
     property string markTool: String(Settings.value("markup/tool", "pen"))
     property string markColor: String(Settings.value("markup/color", "#f7768e"))
     property int markSize: Number(Settings.value("markup/size", 1))
-    onMarkToolChanged: Settings.setValue("markup/tool", markTool)
+    onMarkToolChanged: if (markTool !== "select") Settings.setValue("markup/tool", markTool)
     onMarkColorChanged: Settings.setValue("markup/color", markColor)
     onMarkSizeChanged: Settings.setValue("markup/size", markSize)
     function startMarkup() {
         if (!editing || viewer.cropping)
             return
         adjustOpen = false
+        // With marks there already, chances are one of them needs a change.
+        if (markTool === "select" && !viewer.edit.marks) markTool = "pen"
         marking = true
     }
     function endMarkup() {
@@ -666,6 +671,17 @@ Window {
         confirmReplace = false
         viewer.setEdit(editWith({ marks: (viewer.edit.marks || []).concat([m]) }))
     }
+    // The marks with something changed; `begin` starts a new undo step.
+    function setMarks(marks, begin) {
+        if (begin) {
+            history = history.concat([viewer.edit])
+            confirmReplace = false
+        }
+        viewer.setEdit(editWith({ marks: marks.length > 0 ? marks : null }))
+    }
+    // Colours and sizes go to the picked mark, or else to the next one.
+    function chooseMarkColor(c) { if (markup.pickedMark) markup.recolor(c); else markColor = c }
+    function chooseMarkSize(i) { if (markup.pickedMark) markup.resize(i); else markSize = i }
     readonly property var markColors: ["#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#7dcfff", "#7aa2f7", "#bb9af7", "#ffffff", "#1a1b26"]
 
     function startCrop() {
@@ -979,6 +995,8 @@ Window {
             color: win.markColor
             sizeId: win.markSize
             onAdded: (m) => win.addMark(m)
+            onChanged: (marks, begin) => win.setMarks(marks, begin)
+            onToolRequested: (tool) => win.markTool = tool
             onTypingFinished: root.forceActiveFocus()
         }
 
@@ -1288,6 +1306,9 @@ Window {
             Behavior on y { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
             Behavior on opacity { NumberAnimation { duration: Theme.medium } }
             HoverHandler { id: editHover }
+            // The markup tools don't fit a narrow window at full size.
+            scale: Math.min(1, (parent.width - 24) / Math.max(1, width))
+            transformOrigin: Item.Bottom
 
             // Tools
             Row {
@@ -1340,12 +1361,15 @@ Window {
                 spacing: 2
                 Item { width: 2; height: 1 }
                 Repeater {
-                    model: [{ id: "pen", icon: Icons.markup, tip: qsTr("Pen (1)") },
-                            { id: "arrow", icon: Icons.arrow_tool, tip: qsTr("Arrow (2)") },
-                            { id: "box", icon: Icons.box_tool, tip: qsTr("Box (3)") },
-                            { id: "text", icon: Icons.text_tool, tip: qsTr("Text (4)") },
-                            { id: "blur", icon: Icons.blur_tool, tip: qsTr("Blur (5)") },
-                            { id: "pixelate", icon: Icons.pixelate_tool, tip: qsTr("Pixelate (6)") }]
+                    model: [{ id: "select", icon: Icons.select_tool, tip: qsTr("Select and change marks (V, or right-click one)") },
+                            { id: "pen", icon: Icons.markup, tip: qsTr("Pen (1)") },
+                            { id: "highlighter", icon: Icons.highlighter_tool, tip: qsTr("Highlighter (2)") },
+                            { id: "arrow", icon: Icons.arrow_tool, tip: qsTr("Arrow (3)") },
+                            { id: "box", icon: Icons.box_tool, tip: qsTr("Box (4)") },
+                            { id: "text", icon: Icons.text_tool, tip: qsTr("Text (5)") },
+                            { id: "step", icon: Icons.step_tool, tip: qsTr("Numbered steps (6)") },
+                            { id: "blur", icon: Icons.blur_tool, tip: qsTr("Blur (7)") },
+                            { id: "pixelate", icon: Icons.pixelate_tool, tip: qsTr("Pixelate (8)") }]
                     delegate: IconButton {
                         required property var modelData
                         icon: modelData.icon
@@ -1361,15 +1385,15 @@ Window {
                 Row {
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 4
-                    opacity: markup.redacting ? 0.35 : 1
-                    enabled: !markup.redacting
+                    opacity: markup.canColor ? 1 : 0.35
+                    enabled: markup.canColor
                     Behavior on opacity { NumberAnimation { duration: Theme.fast } }
                     Repeater {
                         model: win.markColors
                         delegate: Item {
                             id: swatch
                             required property string modelData
-                            readonly property bool chosen: win.markColor === modelData
+                            readonly property bool chosen: (markup.pickedMark ? markup.pickedColor : win.markColor) === modelData
                             width: 28; height: 28
                             anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                             Rectangle {
@@ -1395,7 +1419,7 @@ Window {
                                 id: swatchMouse
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: win.markColor = swatch.modelData
+                                onClicked: win.chooseMarkColor(swatch.modelData)
                             }
                         }
                     }
@@ -1405,7 +1429,7 @@ Window {
                         delegate: Item {
                             id: sizeButton
                             required property int index
-                            readonly property bool chosen: win.markSize === index
+                            readonly property bool chosen: (markup.pickedMark ? markup.pickedSize : win.markSize) === index
                             width: 30; height: 36
                             anchors.verticalCenter: parent ? parent.verticalCenter : undefined
                             Rectangle {
@@ -1425,7 +1449,7 @@ Window {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: win.markSize = sizeButton.index
+                                onClicked: win.chooseMarkSize(sizeButton.index)
                             }
                         }
                     }
@@ -1433,6 +1457,7 @@ Window {
                 Item { width: 6; height: 1 }
                 Divider {}
                 Item { width: 6; height: 1 }
+                IconButton { icon: Icons.trash; tip: qsTr("Delete the selected mark (Del)"); enabled: markup.pickedMark !== null; onClicked: markup.remove() }
                 IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0; onClicked: win.undo() }
                 Item { width: 4; height: 1 }
                 TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Done"); onClicked: win.endMarkup() }
@@ -1758,7 +1783,7 @@ Window {
         width: Math.min(360, Math.max(300, win.width * 0.28))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        x: win.paneOpen && !win.adjustOpen ? win.width - width : win.width
+        x: win.paneOpen && !win.adjustOpen && !win.marking ? win.width - width : win.width
         visible: x < win.width
         imgW: viewer.current.naturalW
         imgH: viewer.current.naturalH
@@ -1863,14 +1888,30 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "M"; onActivated: win.startMarkup() }
     // Markup mode
     readonly property bool markKeys: win.marking && !win.overlayOpen
+    Shortcut { enabled: win.markKeys; sequence: "V"; onActivated: win.markTool = "select" }
     Shortcut { enabled: win.markKeys; sequence: "1"; onActivated: win.markTool = "pen" }
-    Shortcut { enabled: win.markKeys; sequence: "2"; onActivated: win.markTool = "arrow" }
-    Shortcut { enabled: win.markKeys; sequence: "3"; onActivated: win.markTool = "box" }
-    Shortcut { enabled: win.markKeys; sequence: "4"; onActivated: win.markTool = "text" }
-    Shortcut { enabled: win.markKeys; sequence: "5"; onActivated: win.markTool = "blur" }
-    Shortcut { enabled: win.markKeys; sequence: "6"; onActivated: win.markTool = "pixelate" }
+    Shortcut { enabled: win.markKeys; sequence: "2"; onActivated: win.markTool = "highlighter" }
+    Shortcut { enabled: win.markKeys; sequence: "3"; onActivated: win.markTool = "arrow" }
+    Shortcut { enabled: win.markKeys; sequence: "4"; onActivated: win.markTool = "box" }
+    Shortcut { enabled: win.markKeys; sequence: "5"; onActivated: win.markTool = "text" }
+    Shortcut { enabled: win.markKeys; sequence: "6"; onActivated: win.markTool = "step" }
+    Shortcut { enabled: win.markKeys; sequence: "7"; onActivated: win.markTool = "blur" }
+    Shortcut { enabled: win.markKeys; sequence: "8"; onActivated: win.markTool = "pixelate" }
     Shortcut { enabled: win.markKeys; sequence: "Ctrl+Z"; onActivated: win.undo() }
-    Shortcut { enabled: win.markKeys; sequences: ["Escape", "Return", "Enter", "M"]; onActivated: win.endMarkup() }
+    Shortcut { enabled: win.markKeys; sequence: "Escape"; onActivated: markup.pickedMark ? markup.deselect() : win.endMarkup() }
+    Shortcut { enabled: win.markKeys; sequences: ["Return", "Enter", "M"]; onActivated: win.endMarkup() }
+    // The picked mark
+    readonly property bool pickedKeys: markKeys && markup.pickedMark !== null
+    Shortcut { enabled: win.pickedKeys; sequences: ["Delete", "Backspace"]; onActivated: markup.remove() }
+    Shortcut { enabled: win.pickedKeys; sequence: "Ctrl+D"; onActivated: markup.duplicate() }
+    Shortcut { enabled: win.pickedKeys; sequence: "Left"; onActivated: markup.nudge(-1, 0, false) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Right"; onActivated: markup.nudge(1, 0, false) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Up"; onActivated: markup.nudge(0, -1, false) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Down"; onActivated: markup.nudge(0, 1, false) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Shift+Left"; onActivated: markup.nudge(-1, 0, true) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Shift+Right"; onActivated: markup.nudge(1, 0, true) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Shift+Up"; onActivated: markup.nudge(0, -1, true) }
+    Shortcut { enabled: win.pickedKeys; sequence: "Shift+Down"; onActivated: markup.nudge(0, 1, true) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Z"; onActivated: win.undo() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }

@@ -119,6 +119,7 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
     p.setRenderHint(QPainter::TextAntialiasing);
     p.translate(-offset);
 
+    int step = 0;
     for (const QVariant &v : marks) {
         const QVariantMap m = v.toMap();
         const QString type = str(m, "type");
@@ -129,6 +130,41 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
             p.setPen(pen);
             p.setBrush(Qt::NoBrush);
             p.drawPath(penPath(m.value(QStringLiteral("points")).toList()));
+        } else if (type == QLatin1String("highlighter")) {
+            QColor ink = color;
+            ink.setAlphaF(0.4f);
+            // One stroke for the whole line, so crossing itself doesn't darken it.
+            p.setPen(QPen(ink, w, Qt::SolidLine, Qt::FlatCap, Qt::RoundJoin));
+            p.setBrush(Qt::NoBrush);
+            p.drawPath(penPath(m.value(QStringLiteral("points")).toList()));
+        } else if (type == QLatin1String("step")) {
+            const double d = std::max(2.0, num(m, "size"));
+            const QPointF c(num(m, "x"), num(m, "y"));
+            const bool light = color.lightnessF() > 0.5;
+            const QColor dark(0x16, 0x16, 0x1e);
+            QColor halo = light ? dark : QColor(Qt::white);
+            halo.setAlphaF(0.55f);
+            p.setPen(QPen(halo, d * 0.07));
+            p.setBrush(Qt::NoBrush);
+            p.drawEllipse(c, d * 0.535, d * 0.535);
+            p.setPen(Qt::NoPen);
+            p.setBrush(color);
+            p.drawEllipse(c, d / 2, d / 2);
+            // Measured at 100 px like the preview, then scaled.
+            const QString number = QString::number(++step);
+            QFont font(QStringLiteral("Google Sans"));
+            font.setPixelSize(100);
+            font.setWeight(QFont::Bold);
+            const QFontMetricsF fm(font);
+            QPainterPath digits;
+            digits.addText(QPointF(-fm.horizontalAdvance(number) / 2, fm.tightBoundingRect(QStringLiteral("0")).height() / 2), font, number);
+            const double k = d * (number.size() > 1 ? 0.5 : 0.62) / 100;
+            p.save();
+            p.translate(c);
+            p.scale(k, k);
+            p.setBrush(light ? dark : QColor(Qt::white));
+            p.drawPath(digits);
+            p.restore();
         } else if (type == QLatin1String("arrow")) {
             const QPointF a(num(m, "x1"), num(m, "y1")), b(num(m, "x2"), num(m, "y2"));
             const QPointF d = b - a;

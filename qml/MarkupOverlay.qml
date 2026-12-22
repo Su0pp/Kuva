@@ -4,26 +4,205 @@
 import QtQuick
 import Kuva
 
-// Markup over the viewer: draws the pens, arrows, boxes and text of the current edit
-// (blur and pixelate are part of the picture, in Viewer.qml), and while `active` turns
-// drags into new marks. Marks are in the rotated, uncropped image's pixels; see
+// Markup over the viewer: draws the marks of the current edit (blur and pixelate are part
+// of the picture, in Viewer.qml), and while `active` turns drags into new marks. With the
+// select tool a mark can be picked, moved, resized and changed. Marks are in the rotated, uncropped image's pixels; see
 // src/markup.h for the list and src/markup.cpp for the matching code used when saving.
 Item {
     id: root
     required property Item view
     property bool active: false
-    // "pen", "arrow", "box", "text", "blur" or "pixelate"
+    // "select", "pen", "highlighter", "arrow", "box", "text", "step", "blur" or "pixelate"
     property string tool: "pen"
     property string color: "#f7768e"
     // 0, 1 or 2: small, medium, large
     property int sizeId: 1
     signal added(var mark)
     signal typingFinished()
+    // The whole list with something moved, changed or removed. `begin`: a new undo step.
+    signal changed(var marks, bool begin)
+    signal toolRequested(string tool)
 
     readonly property var marks: view.edit.marks || []
-    readonly property bool hasAnnotations: marks.some(m => m.type !== "blur" && m.type !== "pixelate")
+    readonly property bool hasAnnotations: marks.some(m => !isRedaction(m))
     readonly property bool typing: editor.visible
-    readonly property bool redacting: tool === "blur" || tool === "pixelate"
+    function isRedaction(m) { return m.type === "blur" || m.type === "pixelate" }
+
+    // ---- Selection ----
+    property int picked: -1
+    readonly property var pickedMark: tool === "select" && picked >= 0 && picked < marks.length ? marks[picked] : null
+    // What colours and sizes apply to: the picked mark, or the next one drawn.
+    readonly property bool canColor: pickedMark ? !isRedaction(pickedMark) : tool !== "select" && tool !== "blur" && tool !== "pixelate"
+    readonly property string pickedColor: pickedMark && pickedMark.color ? pickedMark.color : ""
+    readonly property int pickedSize: {
+        const m = pickedMark
+        if (!m || isRedaction(m)) return -1
+        const all = sizesFor(m.type), v = m.size !== undefined ? m.size : m.width
+        for (let i = 0; i < 3; ++i) if (Math.abs(all[i] - v) < 0.51) return i
+        return -1
+    }
+    onToolChanged: { commitText(); picked = -1 }
+    function deselect() { picked = -1 }
+
+    // One undo step per drag, and per run of key presses or clicks on the same thing.
+    property string gesture: ""
+    Timer { id: gestureEnd; interval: 900; onTriggered: root.gesture = "" }
+    function replace(i, m, gestureId) {
+        const list = marks.slice()
+        list[i] = m
+        const begin = gesture !== gestureId
+        gesture = gestureId
+        gestureEnd.restart()
+        changed(list, begin)
+    }
+    function recolor(c) { if (pickedMark && canColor) replace(picked, Object.assign({}, pickedMark, { color: c }), "color" + picked) }
+    function resize(id) {
+        const m = pickedMark
+        if (!m || !canColor) return
+        const v = sizesFor(m.type)[id]
+        replace(picked, Object.assign({}, m, m.size !== undefined ? { size: v } : { width: v }), "size" + picked)
+    }
+    function remove() {
+        if (!pickedMark) return
+        const list = marks.slice()
+        list.splice(picked, 1)
+        picked = -1
+        gesture = ""
+        changed(list, true)
+    }
+    function duplicate() {
+        if (!pickedMark) return
+        const d = 14 / zm
+        const copy = moved(pickedMark, d, d)
+        const n = marks.length
+        gesture = ""
+        changed(marks.concat([copy]), true)
+        picked = n
+    }
+    // Arrow keys: one screen pixel, or ten.
+    function nudge(dx, dy, far) {
+        if (!pickedMark) return
+        const step = Math.max(1, (far ? 10 : 1) / zm)
+        replace(picked, moved(pickedMark, dx * step, dy * step), "nudge" + picked)
+    }
+
+    function sizesFor(type) {
+        const b = base
+        switch (type) {
+        case "highlighter": return [5 * b, 9 * b, 15 * b]
+        case "text": return [10, 16, 26].map(v => Math.round(b * v))
+        case "step": return [16, 24, 38].map(v => Math.round(b * v))
+        default: return [b, 2 * b, 4 * b]
+        }
+    }
+    function textWidth(m) { return metrics.advanceWidth(m.text) * m.size / 100 }
+    function bounds(m) {
+        if (m.points) {
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity
+            for (let i = 0; i < m.points.length; i += 2) {
+                x0 = Math.min(x0, m.points[i]); x1 = Math.max(x1, m.points[i])
+                y0 = Math.min(y0, m.points[i + 1]); y1 = Math.max(y1, m.points[i + 1])
+            }
+            return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+        }
+        if (m.type === "arrow") return { x: Math.min(m.x1, m.x2), y: Math.min(m.y1, m.y2), w: Math.abs(m.x2 - m.x1), h: Math.abs(m.y2 - m.y1) }
+        if (m.type === "text") return { x: m.x, y: m.y, w: textWidth(m), h: metrics.height * m.size / 100 }
+        if (m.type === "step") return { x: m.x - m.size / 2, y: m.y - m.size / 2, w: m.size, h: m.size }
+        return { x: m.x, y: m.y, w: m.w, h: m.h }
+    }
+    function toSegment(px, py, ax, ay, bx, by) {
+        const dx = bx - ax, dy = by - ay, l = dx * dx + dy * dy
+        const t = l > 0 ? clamp(((px - ax) * dx + (py - ay) * dy) / l, 0, 1) : 0
+        return Math.hypot(px - ax - t * dx, py - ay - t * dy)
+    }
+    // Whether a point is on a mark. `loose` also counts the inside of a box's outline.
+    function hits(m, p, loose) {
+        const tol = 7 / zm
+        if (m.points) {
+            const reach = m.width / 2 + tol, q = m.points
+            if (q.length === 2) return Math.hypot(p.x - q[0], p.y - q[1]) <= reach
+            for (let i = 0; i + 3 < q.length; i += 2)
+                if (toSegment(p.x, p.y, q[i], q[i + 1], q[i + 2], q[i + 3]) <= reach) return true
+            return false
+        }
+        if (m.type === "arrow") return toSegment(p.x, p.y, m.x1, m.y1, m.x2, m.y2) <= m.width * 1.5 + tol
+        if (m.type === "step") return Math.hypot(p.x - m.x, p.y - m.y) <= m.size / 2 + tol
+        const b = bounds(m)
+        const reach = m.type === "box" ? m.width / 2 + tol : tol / 2
+        if (p.x < b.x - reach || p.y < b.y - reach || p.x > b.x + b.w + reach || p.y > b.y + b.h + reach) return false
+        if (m.type !== "box" || loose) return true
+        return p.x < b.x + reach || p.y < b.y + reach || p.x > b.x + b.w - reach || p.y > b.y + b.h - reach
+    }
+    // The topmost mark at a point, or -1. What is inside an outlined box goes before the
+    // box, and blurred areas, which are part of the picture, come last.
+    function markAt(p) {
+        for (const pass of [0, 1, 2])
+            for (let i = marks.length - 1; i >= 0; --i)
+                if (isRedaction(marks[i]) === (pass === 1) && hits(marks[i], p, pass === 2)) return i
+        return -1
+    }
+    // Keeps blurred areas inside the picture, and at least the middle of anything else.
+    function moved(m, dx, dy) {
+        const b = bounds(m)
+        const px = isRedaction(m) ? 0 : b.w / 2, py = isRedaction(m) ? 0 : b.h / 2
+        dx = clamp(dx, -b.x - px, fw - b.x - b.w + px)
+        dy = clamp(dy, -b.y - py, fh - b.y - b.h + py)
+        const n = Object.assign({}, m)
+        if (m.points) n.points = m.points.map((v, i) => v + (i % 2 ? dy : dx))
+        else if (m.type === "arrow") { n.x1 += dx; n.x2 += dx; n.y1 += dy; n.y2 += dy }
+        else { n.x += dx; n.y += dy }
+        if (isRedaction(m)) { n.x = Math.round(n.x); n.y = Math.round(n.y) }
+        return n
+    }
+    // Handles of a mark, in image pixels.
+    function handlesOf(m) {
+        if (!m) return []
+        if (m.type === "arrow") return [{ id: "start", x: m.x1, y: m.y1 }, { id: "end", x: m.x2, y: m.y2 }]
+        const b = bounds(m), r = b.x + b.w, d = b.y + b.h, cx = b.x + b.w / 2, cy = b.y + b.h / 2
+        if (m.type === "text" || m.type === "step") return [{ id: "se", x: r, y: d }]
+        const corners = [{ id: "nw", x: b.x, y: b.y }, { id: "ne", x: r, y: b.y }, { id: "sw", x: b.x, y: d }, { id: "se", x: r, y: d }]
+        return m.points ? corners
+            : corners.concat([{ id: "n", x: cx, y: b.y }, { id: "s", x: cx, y: d }, { id: "w", x: b.x, y: cy }, { id: "e", x: r, y: cy }])
+    }
+    // `m` with one handle dragged to `p`.
+    function reshaped(m, id, p) {
+        const n = Object.assign({}, m)
+        if (m.type === "arrow") {
+            if (id === "start") { n.x1 = p.x; n.y1 = p.y } else { n.x2 = p.x; n.y2 = p.y }
+            return n
+        }
+        const b = bounds(m)
+        if (m.type === "text") {
+            // By whichever direction was dragged further.
+            const f = Math.max((p.y - b.y) / b.h, (p.x - b.x) / Math.max(1, b.w))
+            n.size = Math.round(clamp(m.size * f, 5 * base, 200 * base))
+            return n
+        }
+        if (m.type === "step") {
+            n.size = Math.round(clamp(2 * Math.max(p.x - m.x, p.y - m.y), 10 * base, 200 * base))
+            return n
+        }
+        let x0 = b.x, y0 = b.y, x1 = b.x + b.w, y1 = b.y + b.h
+        if (m.points) {
+            // Stretched away from the opposite corner.
+            const ax = id.indexOf("w") >= 0 ? x1 : x0, ay = id.indexOf("n") >= 0 ? y1 : y0
+            const hx = x0 + x1 - ax, hy = y0 + y1 - ay
+            const sx = Math.abs(hx - ax) < 1 ? 1 : (p.x - ax) / (hx - ax), sy = Math.abs(hy - ay) < 1 ? 1 : (p.y - ay) / (hy - ay)
+            n.points = m.points.map((v, i) => i % 2 ? ay + (v - ay) * sy : ax + (v - ax) * sx)
+            return n
+        }
+        if (id.indexOf("w") >= 0) x0 = p.x
+        if (id.indexOf("e") >= 0) x1 = p.x
+        if (id.indexOf("n") >= 0) y0 = p.y
+        if (id.indexOf("s") >= 0) y1 = p.y
+        n.x = Math.min(x0, x1); n.y = Math.min(y0, y1)
+        n.w = Math.abs(x1 - x0); n.h = Math.abs(y1 - y0)
+        if (isRedaction(m)) {
+            n.x = Math.floor(n.x); n.y = Math.floor(n.y)
+            n.w = Math.max(2, Math.ceil(n.w)); n.h = Math.max(2, Math.ceil(n.h))
+        }
+        return n
+    }
 
     // Image pixels → screen
     readonly property real zm: view.zoom
@@ -34,8 +213,6 @@ Item {
     readonly property real fh: view.fullH
     // Sizes follow the picture, so markup looks the same on a small or a huge image.
     readonly property real base: Math.max(2, Math.max(fw, fh) / 600)
-    readonly property real strokeWidth: base * [1, 2, 4][sizeId]
-    readonly property real textSize: Math.round(base * [10, 16, 26][sizeId])
     readonly property int block: Math.max(4, Math.round(Math.max(fw, fh) / 90))
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
@@ -45,20 +222,28 @@ Item {
     property var draft: null
 
     // Text: the editor opens where you click; Enter (or clicking elsewhere) places it.
-    function openEditor(p) {
-        editor.at = p
-        editor.size = textSize
-        editor.markColor = color
-        editor.text = ""
+    // With `index` the text already there is changed instead.
+    function openEditor(p, index) {
+        const old = index !== undefined ? marks[index] : null
+        editor.index = old ? index : -1
+        editor.at = old ? { x: old.x, y: old.y } : p
+        editor.size = old ? old.size : sizesFor("text")[sizeId]
+        editor.markColor = old ? old.color : color
+        editor.text = old ? old.text : ""
         editor.visible = true
         editor.forceActiveFocus()
     }
     function commitText() {
         if (!editor.visible)
             return
-        const t = editor.text.trim()
+        const t = editor.text.trim(), i = editor.index
         editor.visible = false
-        if (t !== "")
+        editor.index = -1
+        if (i >= 0 && i < marks.length) {
+            const list = marks.slice()
+            if (t === "") { list.splice(i, 1); picked = -1 } else list[i] = Object.assign({}, list[i], { text: t })
+            if (t !== marks[i].text) changed(list, true)
+        } else if (t !== "")
             added({ type: "text", color: editor.markColor, size: editor.size, x: editor.at.x, y: editor.at.y, text: t })
         typingFinished()
     }
@@ -66,14 +251,17 @@ Item {
         if (!editor.visible)
             return
         editor.visible = false
+        editor.index = -1
         typingFinished()
     }
-    onActiveChanged: if (!active) { commitText(); draft = null; canvas.requestPaint() }
+    onActiveChanged: if (!active) { commitText(); draft = null; picked = -1; canvas.requestPaint() }
 
     // Canvas needs an installed family (the saver's QFont falls back the same way).
     readonly property string fontFamily: Qt.fontFamilies().indexOf(Theme.font) >= 0 ? Theme.font : "sans-serif"
     // Ascent for text placement (the saver puts the baseline at y + ascent).
     FontMetrics { id: metrics; font.family: root.fontFamily; font.pixelSize: 100; font.weight: Font.Bold }
+
+    TextMetrics { id: digit; font: metrics.font; text: "0" }
 
     Canvas {
         id: canvas
@@ -89,7 +277,7 @@ Item {
                 ctx.quadraticCurveTo(pts[2 * i], pts[2 * i + 1], (pts[2 * i] + pts[2 * i + 2]) / 2, (pts[2 * i + 1] + pts[2 * i + 3]) / 2)
             ctx.lineTo(pts[2 * n - 2], pts[2 * n - 1])
         }
-        function drawMark(ctx, m) {
+        function drawMark(ctx, m, number) {
             ctx.lineCap = "round"
             ctx.lineJoin = "round"
             if (m.type === "pen") {
@@ -97,6 +285,34 @@ Item {
                 ctx.lineWidth = m.width
                 penPath(ctx, m.points)
                 ctx.stroke()
+            } else if (m.type === "highlighter") {
+                const c = Qt.color(m.color)
+                ctx.strokeStyle = Qt.rgba(c.r, c.g, c.b, 0.4)
+                ctx.lineWidth = m.width
+                ctx.lineCap = "butt"
+                penPath(ctx, m.points)
+                ctx.stroke()
+            } else if (m.type === "step") {
+                const light = Qt.color(m.color).hslLightness > 0.5
+                const t = String(number)
+                ctx.beginPath()
+                ctx.arc(m.x, m.y, m.size * 0.535, 0, 2 * Math.PI)
+                ctx.strokeStyle = light ? "rgba(22, 22, 30, 0.55)" : "rgba(255, 255, 255, 0.55)"
+                ctx.lineWidth = m.size * 0.07
+                ctx.stroke()
+                ctx.beginPath()
+                ctx.arc(m.x, m.y, m.size / 2, 0, 2 * Math.PI)
+                ctx.fillStyle = m.color
+                ctx.fill()
+                const k = m.size * (t.length > 1 ? 0.5 : 0.62) / 100
+                ctx.save()
+                ctx.translate(m.x, m.y)
+                ctx.scale(k, k)
+                ctx.font = "bold 100px '" + root.fontFamily + "'"
+                ctx.textBaseline = "alphabetic"
+                ctx.fillStyle = light ? "#16161e" : "#ffffff"
+                ctx.fillText(t, -metrics.advanceWidth(t) / 2, digit.tightBoundingRect.height / 2)
+                ctx.restore()
             } else if (m.type === "arrow") {
                 const dx = m.x2 - m.x1, dy = m.y2 - m.y1
                 const len = Math.hypot(dx, dy)
@@ -149,9 +365,13 @@ Item {
             ctx.clip()
             ctx.translate(root.ox, root.oy)
             ctx.scale(root.zm, root.zm)
-            for (const m of root.marks)
-                if (m.type !== "blur" && m.type !== "pixelate")
-                    drawMark(ctx, m)
+            let step = 0
+            for (let i = 0; i < root.marks.length; ++i) {
+                const m = root.marks[i]
+                if (m.type === "step") ++step
+                // (Text being changed is shown by the editor.)
+                if (!root.isRedaction(m) && !(root.typing && i === editor.index)) drawMark(ctx, m, step)
+            }
             const d = root.draft
             if (d) {
                 if (d.type === "blur" || d.type === "pixelate") {
@@ -160,14 +380,15 @@ Item {
                     ctx.setLineDash([4, 4])
                     ctx.strokeRect(Math.min(d.x, d.x + d.w), Math.min(d.y, d.y + d.h), Math.abs(d.w), Math.abs(d.h))
                 } else {
-                    drawMark(ctx, d)
+                    drawMark(ctx, d, step + 1)
                 }
             }
             ctx.restore()
         }
     }
     function repaint() { if (canvas.visible) canvas.requestPaint() }
-    onMarksChanged: canvas.requestPaint()
+    onMarksChanged: { if (picked >= marks.length) picked = -1; canvas.requestPaint() }
+    onTypingChanged: canvas.requestPaint()
     onOxChanged: repaint()
     onOyChanged: repaint()
     onZmChanged: repaint()
@@ -180,36 +401,117 @@ Item {
     }
 
     MouseArea {
+        id: area
         anchors.fill: parent
         enabled: root.active
-        cursorShape: root.tool === "text" ? Qt.IBeamCursor : Qt.CrossCursor
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
+        hoverEnabled: root.tool === "select"
+        property string over: ""  // "", "mark" or a handle's id
+        cursorShape: root.tool === "text" ? Qt.IBeamCursor
+                   : root.tool !== "select" ? Qt.CrossCursor
+                   : over === "" ? Qt.ArrowCursor
+                   : over === "mark" ? (drag ? Qt.ClosedHandCursor : Qt.OpenHandCursor)
+                   : over === "nw" || over === "se" ? Qt.SizeFDiagCursor
+                   : over === "ne" || over === "sw" ? Qt.SizeBDiagCursor
+                   : over === "n" || over === "s" ? Qt.SizeVerCursor
+                   : over === "w" || over === "e" ? Qt.SizeHorCursor : Qt.PointingHandCursor
         preventStealing: true
         property real lastX: 0
         property real lastY: 0
+        // What is being dragged: { handle ("" for the whole mark), mark, x, y, begun }
+        property var drag: null
+
+        function handleAt(x, y) {
+            let best = "", d = 13
+            for (const h of root.handlesOf(root.pickedMark)) {
+                const e = Math.hypot(root.ox + h.x * root.zm - x, root.oy + h.y * root.zm - y)
+                if (e < d) { d = e; best = h.id }
+            }
+            return best
+        }
+        // Unlike toImage(), not held inside the picture: for the distance moved.
+        function free(e) { return { x: (e.x - root.ox) / root.zm, y: (e.y - root.oy) / root.zm } }
+        // Shift: straight lines, arrows in steps of 15°, square boxes.
+        function straight(d, p, shift) {
+            if (!shift || d.type === "blur" || d.type === "pixelate") return p
+            const ax = d.points ? d.points[0] : d.type === "arrow" ? d.x1 : d.x, ay = d.points ? d.points[1] : d.type === "arrow" ? d.y1 : d.y
+            const dx = p.x - ax, dy = p.y - ay
+            if (d.type === "box") {
+                const s = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), dx < 0 ? ax : root.fw - ax, dy < 0 ? ay : root.fh - ay)
+                return { x: ax + (dx < 0 ? -s : s), y: ay + (dy < 0 ? -s : s) }
+            }
+            const step = Math.PI / 12, a = Math.round(Math.atan2(dy, dx) / step) * step
+            const l = dx * Math.cos(a) + dy * Math.sin(a)
+            return { x: ax + l * Math.cos(a), y: ay + l * Math.sin(a) }
+        }
+
         onPressed: (e) => {
             if (root.typing) { root.commitText(); return }
             const p = root.toImage(e.x, e.y)
             lastX = e.x; lastY = e.y
-            if (root.tool === "text") { root.openEditor(p); return }
-            if (root.tool === "pen")
-                root.draft = { type: "pen", color: root.color, width: root.strokeWidth, points: [p.x, p.y] }
+            if (e.button === Qt.RightButton) {
+                // Picks a mark whatever the tool.
+                const i = root.markAt(free(e))
+                if (i >= 0) { root.toolRequested("select"); root.picked = i }
+                return
+            }
+            if (root.tool === "select") {
+                const f = free(e)
+                const h = handleAt(e.x, e.y)
+                const i = h !== "" ? root.picked : root.markAt(f)
+                root.picked = i
+                // Next to every mark the drag goes to the viewer below, which pans.
+                if (i < 0) { e.accepted = false; return }
+                over = h !== "" ? h : "mark"
+                drag = { handle: h, mark: root.marks[i], x: f.x, y: f.y, begun: false }
+                return
+            }
+            if (root.tool === "text") {
+                const i = root.markAt(free(e))
+                if (i >= 0 && root.marks[i].type === "text") root.openEditor(p, i)
+                else root.openEditor(p)
+                return
+            }
+            const width = root.sizesFor(root.tool)[root.sizeId]
+            if (root.tool === "pen" || root.tool === "highlighter")
+                root.draft = { type: root.tool, color: root.color, width: width, points: [p.x, p.y] }
             else if (root.tool === "arrow")
-                root.draft = { type: "arrow", color: root.color, width: root.strokeWidth, x1: p.x, y1: p.y, x2: p.x, y2: p.y }
+                root.draft = { type: "arrow", color: root.color, width: width, x1: p.x, y1: p.y, x2: p.x, y2: p.y }
             else if (root.tool === "box")
-                root.draft = { type: "box", color: root.color, width: root.strokeWidth, x: p.x, y: p.y, w: 0, h: 0 }
+                root.draft = { type: "box", color: root.color, width: width, x: p.x, y: p.y, w: 0, h: 0 }
+            else if (root.tool === "step")
+                root.draft = { type: "step", color: root.color, size: width, x: p.x, y: p.y }
             else
                 root.draft = { type: root.tool, block: root.block, x: p.x, y: p.y, w: 0, h: 0 }
             canvas.requestPaint()
         }
         onPositionChanged: (e) => {
+            if (drag) {
+                const f = free(e)
+                if (!drag.begun && Math.hypot(e.x - lastX, e.y - lastY) < 3) return
+                if (!drag.begun) { root.gesture = ""; drag.begun = true }
+                const m = drag.handle === "" ? root.moved(drag.mark, f.x - drag.x, f.y - drag.y)
+                                             : root.reshaped(drag.mark, drag.handle, root.toImage(e.x, e.y))
+                root.replace(root.picked, m, "drag")
+                return
+            }
+            if (root.tool === "select") {
+                const h = handleAt(e.x, e.y)
+                over = h !== "" ? h : root.markAt(free(e)) >= 0 ? "mark" : ""
+                return
+            }
             const d = root.draft
             if (!d || !pressed) return
-            const p = root.toImage(e.x, e.y)
-            if (d.type === "pen") {
+            const shift = e.modifiers & Qt.ShiftModifier
+            const p = straight(d, root.toImage(e.x, e.y), shift)
+            if (d.points) {
                 if (Math.hypot(e.x - lastX, e.y - lastY) < 1.5) return
-                d.points.push(p.x, p.y)
+                if (shift) d.points = [d.points[0], d.points[1], p.x, p.y]
+                else d.points.push(p.x, p.y)
             } else if (d.type === "arrow") {
                 d.x2 = p.x; d.y2 = p.y
+            } else if (d.type === "step") {
+                d.x = p.x; d.y = p.y
             } else {
                 d.w = p.x - d.x; d.h = p.y - d.y
             }
@@ -217,6 +519,7 @@ Item {
             canvas.requestPaint()
         }
         onReleased: {
+            if (drag) { drag = null; root.gesture = ""; return }
             const d = root.draft
             root.draft = null
             if (!d) return
@@ -224,7 +527,9 @@ Item {
             let ok = true
             if (d.type === "arrow")
                 ok = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) >= 2 * minSide
-            else if (d.type !== "pen") {
+            else if (d.type === "highlighter")
+                ok = d.points.length > 2
+            else if (d.type !== "pen" && d.type !== "step") {
                 // Rects are stored with a positive size, in whole pixels for blur and pixelate.
                 const x = Math.min(d.x, d.x + d.w), y = Math.min(d.y, d.y + d.h)
                 d.x = x; d.y = y; d.w = Math.abs(d.w); d.h = Math.abs(d.h)
@@ -237,13 +542,57 @@ Item {
             if (ok) root.added(d)
             canvas.requestPaint()
         }
-        onCanceled: { root.draft = null; canvas.requestPaint() }
+        onCanceled: { drag = null; root.gesture = ""; root.draft = null; canvas.requestPaint() }
+        onDoubleClicked: (e) => {
+            if (root.pickedMark && root.pickedMark.type === "text") root.openEditor(null, root.picked)
+            else if (root.tool === "select") e.accepted = false
+        }
+    }
+
+    // Frame and handles of the picked mark.
+    Item {
+        anchors.fill: parent
+        visible: root.active && root.pickedMark !== null && !root.typing
+        readonly property var b: root.pickedMark ? root.bounds(root.pickedMark) : ({ x: 0, y: 0, w: 0, h: 0 })
+        Rectangle {
+            // Lines have a width of their own around their points.
+            readonly property real pad: root.pickedMark && root.pickedMark.points ? root.pickedMark.width / 2 * root.zm + 2 : 0
+            visible: root.pickedMark !== null && root.pickedMark.type !== "arrow"
+            x: root.ox + parent.b.x * root.zm - pad
+            y: root.oy + parent.b.y * root.zm - pad
+            width: parent.b.w * root.zm + 2 * pad
+            height: parent.b.h * root.zm + 2 * pad
+            color: "transparent"
+            border.color: Theme.primary
+            border.width: 1.5
+            radius: root.pickedMark && root.pickedMark.type === "step" ? width / 2 : 3
+        }
+        Repeater {
+            readonly property var list: root.handlesOf(root.pickedMark)
+            id: knobs
+            model: list.length
+            delegate: Rectangle {
+                required property int index
+                readonly property var h: knobs.list[index] || ({ id: "", x: 0, y: 0 })
+                readonly property bool hot: area.over === h.id && h.id !== ""
+                width: 14; height: 14
+                x: root.ox + h.x * root.zm - 7
+                y: root.oy + h.y * root.zm - 7
+                radius: 7
+                scale: hot ? 1.3 : 1
+                color: Theme.primary
+                border.color: "#ffffff"
+                border.width: 2
+                Behavior on scale { NumberAnimation { duration: Theme.fast } }
+            }
+        }
     }
 
     // Text being typed, at its final size and place.
     TextInput {
         id: editor
         property var at: ({ x: 0, y: 0 })
+        property int index: -1  // of the text being changed
         property real size: 40
         property string markColor: "#f7768e"
         visible: false

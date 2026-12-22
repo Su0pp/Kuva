@@ -273,16 +273,16 @@ Item {
     // back up, blocky (pixelate) or smooth and softened (blur). Matches Markup::redact().
     component RedactBox: Item {
         id: rb
-        required property var modelData
+        property var mark: ({ type: "blur", x: 0, y: 0, w: 1, h: 1, block: 8 })
         property Item owner
         property real k: 1
-        readonly property bool blur: modelData.type === "blur"
-        readonly property int tw: Math.max(1, Math.ceil(modelData.w / modelData.block))
-        readonly property int th: Math.max(1, Math.ceil(modelData.h / modelData.block))
-        x: modelData.x * k
-        y: modelData.y * k
-        width: modelData.w * k
-        height: modelData.h * k
+        readonly property bool blur: mark.type === "blur"
+        readonly property int tw: Math.max(1, Math.ceil(mark.w / mark.block))
+        readonly property int th: Math.max(1, Math.ceil(mark.h / mark.block))
+        x: mark.x * k
+        y: mark.y * k
+        width: mark.w * k
+        height: mark.h * k
         ShaderEffectSource {
             id: copy
             anchors.fill: parent
@@ -499,6 +499,7 @@ Item {
             height: parent.height
             // (Inside a RedactBox, `layer` means the box's own Item.layer.)
             readonly property real k: layer.k
+            readonly property var redactions: layer.redactions
             Item {
                 id: pix
                 anchors.centerIn: parent
@@ -699,8 +700,15 @@ Item {
             }
           }
             Repeater {
-                model: layer.redactions
-                delegate: RedactBox { owner: geo; k: geo.k }
+                // Counted, so a box being moved is updated rather than made anew each time.
+                model: layer.redactions.length
+                delegate: RedactBox {
+                    required property int index
+                    // (Undefined for a moment while one is taken away.)
+                    mark: geo.redactions[index] || ({ type: "blur", x: 0, y: 0, w: 1, h: 1, block: 8 })
+                    owner: geo
+                    k: geo.k
+                }
             }
         }
     }

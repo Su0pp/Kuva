@@ -2,45 +2,60 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import QtQuick
+import QtQuick.Window
 
-// Small label that appears above its parent after a short hover.
+// Small label next to its parent after a short hover. The bubble itself belongs to the
+// window, above everything: inside its parent, whatever is drawn later (thumbnails, the
+// next card) would cover it, and lists would cut it off.
 Item {
     id: root
     property string text
     property bool shown: false
     property bool below: false
-
-    x: (parent.width - width) / 2
-    y: below ? parent.height + 10 : -height - 10
-    width: bubble.width
-    height: bubble.height
-    z: 100
+    anchors.fill: parent
 
     property bool open: false
     Timer {
         interval: 600
-        running: root.shown
-        onTriggered: root.open = true
+        running: root.shown && root.visible
+        onTriggered: { bubble.place(); root.open = true }
     }
     onShownChanged: if (!shown) open = false
+    onVisibleChanged: if (!visible) open = false
 
     Rectangle {
         id: bubble
-        width: label.implicitWidth + 20
-        height: label.implicitHeight + 10
+        parent: root.Window.contentItem
+        z: 1000
+        property bool under: false
+        function place() {
+            if (!parent) return
+            const p = root.mapToItem(parent, 0, 0)
+            const over = p.y - height - 10, beneath = p.y + root.height + 10
+            // The other side if there's no room, and never past the window's edge.
+            under = root.below ? beneath + height <= parent.height - 4 : over < 4
+            x = Math.round(Math.max(8, Math.min(parent.width - width - 8, p.x + (root.width - width) / 2)))
+            y = Math.round(under ? beneath : over)
+        }
+        onWidthChanged: if (root.open) place()
+        width: label.width + 20
+        height: label.height + 10
         radius: Theme.radiusSmall
         color: Theme.surfaceHighest
         border.color: Theme.outline
         border.width: 1
+        visible: opacity > 0
         opacity: root.open ? 1 : 0
         scale: root.open ? 1 : 0.85
-        transformOrigin: root.below ? Item.Top : Item.Bottom
+        transformOrigin: under ? Item.Top : Item.Bottom
         Behavior on opacity { NumberAnimation { duration: Theme.fast } }
         Behavior on scale { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
 
         Text {
             id: label
             anchors.centerIn: parent
+            width: Math.min(implicitWidth, bubble.parent ? bubble.parent.width - 60 : implicitWidth)
+            elide: Text.ElideMiddle
             text: root.text
             color: Theme.text
             font.family: Theme.font

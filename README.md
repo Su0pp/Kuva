@@ -82,9 +82,12 @@
   Nothing touches the file until you save.
 - Colour adjustments (A): exposure, brightness, contrast, saturation and warmth, previewed
   live on the GPU as you drag. Hold the compare button or `\` to see the original.
-- Markup (M): pen, arrow, box and text in nine Tokyo Night colours and three sizes, plus
-  blur and pixelate for hiding faces, names or numbers. Markup scales with the picture,
-  follows rotations and flips, and keeps its colours when you adjust the photo.
+- Markup (M): pen, highlighter, arrow, box, text and numbered steps in nine Tokyo Night
+  colours and three sizes, plus blur and pixelate for hiding faces, names or numbers. Every
+  mark can be changed afterwards: select it (V, or right-click) to move, resize, recolour,
+  duplicate or delete it, and double-click text to retype it. Steps renumber themselves.
+  Hold Shift for straight lines and square boxes. Markup scales with the picture, follows
+  rotations and flips, and keeps its colours when you adjust the photo.
 - Save a copy, or replace the original (asks first by default; written safely through a
   temporary file).
 - JPEGs keep their EXIF, XMP and colour profile; the orientation tag and stored size are
@@ -234,12 +237,25 @@ While editing:
 | H / V | Flip horizontally / vertically |
 | C | Crop (Enter applies, Esc cancels) |
 | A | Colour adjustments |
-| M | Markup (1–6 pick pen, arrow, box, text, blur, pixelate; Enter or Esc when done) |
+| M | Markup (Enter when done) |
 | `\` (hold) | Show the original colours |
 | Ctrl+Z | Undo |
 | Ctrl+S | Save a copy |
 | Ctrl+Shift+S | Replace the original |
 | Esc | Stop editing |
+
+In markup:
+
+| Key | Action |
+| --- | --- |
+| V | Select and change marks |
+| 1 – 8 | Pen, highlighter, arrow, box, text, steps, blur, pixelate |
+| Shift while drawing | Straight line / square box |
+| Arrows (+ Shift) | Nudge the selected mark (further) |
+| Ctrl+D | Duplicate the selected mark |
+| Delete | Delete the selected mark |
+| Ctrl+Z | Undo |
+| Esc | Deselect, then leave markup |
 
 While comparing: ← / → change the right image, Shift+← / → the left one, X swaps sides,
 M switches between side by side and slider, Esc stops.
