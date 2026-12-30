@@ -360,6 +360,13 @@ Item {
             // sharpnessReach() in src/adjust.cpp, from image pixels to the box's texture.
             readonly property real px: Math.max(1, Math.min(8, Math.max(box.content.fullW, box.content.fullH) / 2500)) * box.content.k
             property vector2d reach: Qt.vector2d(px / Math.max(1, box.width), px / Math.max(1, box.height))
+            readonly property bool bent: !!box.adj && (!!box.adj.levels || !!box.adj.curves)
+            property real curved: bent ? 1 : 0
+            property variant curves: Image {
+                visible: false
+                cache: false
+                source: Curves.table(bent ? box.adj : {})
+            }
             fragmentShader: "qrc:/Kuva/adjust.frag.qsb"
         }
     }

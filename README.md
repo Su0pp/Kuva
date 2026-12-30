@@ -87,6 +87,8 @@
   warmth and sharpness, previewed live on the GPU as you drag. Auto picks a starting point,
   and adjustments can be copied from one image to another, or applied to many at once when
   exporting. Hold the compare button or `\` to see the original.
+- Curves and levels, for all colours or for red, green and blue apart, over a histogram that
+  follows the sliders. Levels can be stretched to the full range with one button.
 - Markup (M): pen, highlighter, line, arrow, box, ellipse, text and numbered steps, in nine
   Tokyo Night colours or any other, and three sizes. Boxes and ellipses can be outlined, tinted
   or filled. A spotlight darkens everything around it, and blur and pixelate hide faces, names
@@ -322,6 +324,7 @@ src/
   ocr.*             reads text with tesseract (Copy text)
   batch.*           one action on many files (the grid's selection)
   duplicates.*      finds copies and similar shots by looking at the pictures
+  curves.*          levels and curves, for saving and for the preview
   systempicker.*    the system's file picker, through xdg-desktop-portal
   colourpicker.*    exact pixel colours for the picker
   colours.h         conversion between colour profiles

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.17.0 LANGUAGES CXX)
+project(kuva VERSION 0.18.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,7 @@ qt_add_executable(kuva
     src/duplicates.h src/duplicates.cpp
     src/colours.h
     src/colourpicker.h src/colourpicker.cpp
+    src/curves.h src/curves.cpp
     src/systempicker.h src/systempicker.cpp
     src/shellstate.h src/scaledload.h
     src/actions.h src/actions.cpp
@@ -64,6 +65,7 @@ set(KUVA_QML
     qml/PathDialog.qml
     qml/RatioMenu.qml
     qml/ColourMenu.qml
+    qml/CurvesCard.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.

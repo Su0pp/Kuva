@@ -5,14 +5,14 @@ import QtQuick
 import Kuva
 
 // Colour adjustments in edit mode: a slider each, from -100 to 100, that the viewer shows
-// as you drag, and buttons to let Kuva choose or to carry them over to another image.
+// as you drag, levels and curves, and buttons to let Kuva choose or to carry them over to another image.
 Rectangle {
     id: pane
     // The current adjustments ({ exposure, … }) or null for none.
     property var adj: null
     // True while the compare button is held: show the original colours.
     readonly property bool comparing: compareButton.pressed
-    signal adjusted(string key, real value)
+    signal adjusted(string key, var value)
     signal released()
     signal resetRequested()
     signal closeRequested()
@@ -20,6 +20,8 @@ Rectangle {
     signal copyRequested()
     signal pasteRequested()
     property bool canPaste: false
+    // The image being adjusted, for the histogram behind the curves.
+    property string path: ""
 
     color: Theme.bg
     readonly property var items: [
@@ -92,6 +94,14 @@ Rectangle {
             id: col
             width: flick.width
             spacing: 8
+
+            CurvesCard {
+                width: col.width
+                path: pane.path
+                adj: pane.adj
+                onAdjusted: (key, value) => pane.adjusted(key, value)
+                onReleased: pane.released()
+            }
 
             Repeater {
                 model: pane.items

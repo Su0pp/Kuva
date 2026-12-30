@@ -486,8 +486,10 @@ Window {
         }
         adjustSettle.restart()
         const a = Object.assign({}, noAdjust, viewer.edit.adj || {})
-        a[key] = Math.round(value)
-        const any = Object.keys(noAdjust).some(k => a[k] !== 0)
+        // Levels and curves are objects, or null for none.
+        if (key === "levels" || key === "curves") { if (value) a[key] = value; else delete a[key] }
+        else a[key] = Math.round(value)
+        const any = Object.keys(noAdjust).some(k => a[k] !== 0) || !!a.levels || !!a.curves
         viewer.setEdit(editWith({ adj: any ? a : null }))
     }
     readonly property var noAdjust: ({ exposure: 0, brightness: 0, contrast: 0, highlights: 0, shadows: 0, saturation: 0, warmth: 0, sharpness: 0 })
@@ -2178,6 +2180,7 @@ Window {
         visible: x < win.width
         adj: viewer.edit.adj
         Behavior on x { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
+        path: win.adjustOpen ? ImageList.currentPath : ""
         onAdjusted: (key, value) => win.setAdjust(key, value)
         onReleased: win.endAdjustGesture()
         onResetRequested: win.resetAdjust()

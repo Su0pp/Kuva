@@ -27,13 +27,14 @@ Adjustments Adjustments::fromMap(const QVariantMap &map)
     a.highlights = get("highlights");
     a.shadows = get("shadows");
     a.sharpness = get("sharpness");
+    a.curves = ToneCurves::fromMap(map);
     return a;
 }
 
 bool Adjustments::isIdentity() const
 {
     return exposure == 0 && brightness == 0 && contrast == 0 && saturation == 0 && warmth == 0
-           && highlights == 0 && shadows == 0 && sharpness == 0;
+           && highlights == 0 && shadows == 0 && sharpness == 0 && curves.isIdentity();
 }
 
 namespace {
@@ -147,6 +148,14 @@ void run(QImage &img, const Adjustments &a, float reach)
 
     const float sat = 1 + a.saturation;
     const float sharp = a.sharpness > 0 ? 2.2f * a.sharpness : a.sharpness;
+    // Levels and curves, as a table as well; read between its entries.
+    const bool curved = !a.curves.isIdentity();
+    constexpr int fine = levels > 256 ? 16384 : 1024;
+    std::vector<float> bent(curved ? size_t(3 * (fine + 1)) : 0);
+    if (curved)
+        for (int ch = 0; ch < 3; ++ch)
+            for (int v = 0; v <= fine; ++v)
+                bent[size_t(ch * (fine + 1) + v)] = a.curves.at(ch, float(v) / fine);
     const bool tones = a.shadows != 0 || a.highlights != 0;
     const int w = img.width(), h = img.height();
     // Sharpness looks at neighbours, which have to be the original ones.
@@ -185,10 +194,17 @@ void run(QImage &img, const Adjustments &a, float reach)
                     r = withContrast(r, a.contrast); g = withContrast(g, a.contrast); b = withContrast(b, a.contrast);
                 }
                 const float l = luma(r, g, b);
-                auto out = [&](float c) {
-                    return T(std::lround(std::clamp(l + (c - l) * sat, 0.0f, 1.0f) * top));
+                auto out = [&](int ch, float c) {
+                    c = std::clamp(l + (c - l) * sat, 0.0f, 1.0f);
+                    if (curved) {
+                        const float at = c * fine;
+                        const int i = std::min(int(at), fine - 1);
+                        const float *t = bent.data() + ch * (fine + 1) + i;
+                        c = t[0] + (t[1] - t[0]) * (at - float(i));
+                    }
+                    return T(std::lround(c * top));
                 };
-                p[0] = out(r); p[1] = out(g); p[2] = out(b);
+                p[0] = out(0, r); p[1] = out(1, g); p[2] = out(2, b);
             }
         }
     };

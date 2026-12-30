@@ -13,6 +13,7 @@
 #include "imagelist.h"
 #include "thumbnails.h"
 #include "bigimages.h"
+#include "curves.h"
 
 int main(int argc, char *argv[])
 {
@@ -38,6 +39,7 @@ int main(int argc, char *argv[])
     engine.addImageProvider(QStringLiteral("thumb"), new ThumbnailProvider);
     engine.addImageProvider(QStringLiteral("ambient"), new AmbientProvider);
     engine.addImageProvider(QStringLiteral("preview"), new PreviewProvider);
+    engine.addImageProvider(QStringLiteral("curves"), new CurvesProvider);
     engine.addImageProvider(QStringLiteral("region"), new RegionProvider);
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed, &app,
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);

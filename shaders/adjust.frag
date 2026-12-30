@@ -20,8 +20,10 @@ layout(std140, binding = 0) uniform buf {
     float shadows;     // -1..1, the dark end
     float sharpness;   // -1..1, below 0 softens
     vec2 reach;        // how far sharpness looks, in texture coordinates
+    float curved;      // 1 when there are levels or curves
 };
 layout(binding = 1) uniform sampler2D source;
+layout(binding = 2) uniform sampler2D curves;  // 256 x 1: what each level becomes
 
 vec3 channels(vec3 c)
 {
@@ -79,5 +81,9 @@ void main()
     c = withContrast(min(c * (tone(l) / max(l, 0.0001)), vec3(1.0)));
     l = dot(c, LUMA);
     c = clamp(mix(vec3(l), c, 1.0 + saturation), 0.0, 1.0);
+    if (curved > 0.5) {
+        vec3 at = (c * 255.0 + 0.5) / 256.0;
+        c = vec3(texture(curves, vec2(at.r, 0.5)).r, texture(curves, vec2(at.g, 0.5)).g, texture(curves, vec2(at.b, 0.5)).b);
+    }
     fragColor = vec4(c * p.a, p.a) * qt_Opacity;
 }

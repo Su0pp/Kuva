@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include "curves.h"
+
 #include <QImage>
 #include <QVariantMap>
 
@@ -18,6 +20,7 @@ struct Adjustments
     float highlights = 0;
     float shadows = 0;
     float sharpness = 0;
+    ToneCurves curves;  // levels and curves, after everything else
 
     // From the viewer's edit (values -100..100); missing keys count as 0.
     static Adjustments fromMap(const QVariantMap &map);
