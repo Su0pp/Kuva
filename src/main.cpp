@@ -14,9 +14,14 @@
 #include "thumbnails.h"
 #include "bigimages.h"
 #include "curves.h"
+#include "cutouttool.h"
 
 int main(int argc, char *argv[])
 {
+    int code = 0;
+    if (CutoutTool::run(argc, argv, &code))
+        return code;
+
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("kuva"));
     app.setApplicationDisplayName(QStringLiteral("Kuva"));

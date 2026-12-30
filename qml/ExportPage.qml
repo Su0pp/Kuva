@@ -16,6 +16,8 @@ Item {
     property real srcW: 0
     property real srcH: 0
     property bool hasEdits: false
+    // The edits leave see-through parts: PNG is chosen then, without making it the usual one.
+    property bool transparent: false
     signal closeRequested()
     signal exportRequested(var options)
     signal batchRequested(var paths, var options)
@@ -83,12 +85,13 @@ Item {
         sizeField.text = customSize ? String(longest) : ""
         applyEdits = true
         pasteAdjust = false
+        format = transparent && !many ? "png" : String(Settings.value("export/format", "jpeg"))
         open = true
         suggestName()
     }
     function doExport() {
         if (Editor.busy || Batch.busy || !nameOk) return
-        Settings.setValue("export/format", format)
+        if (!transparent || many) Settings.setValue("export/format", format)
         Settings.setValue("export/longest", longest)
         Settings.setValue("export/quality", quality)
         Settings.setValue("export/metadata", metadata)

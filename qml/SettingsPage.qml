@@ -338,6 +338,23 @@ Item {
                     Switch { anchors.verticalCenter: parent.verticalCenter; checked: page.app.askReplace; onToggled: page.app.askReplace = !checked }
                 }
 
+                // ------------------------------------------------ Removing the background
+                SectionLabel { text: qsTr("Remove background") }
+                SettingRow {
+                    first: true
+                    last: true
+                    icon: Icons.cut_out
+                    title: Cutout.state === "downloading" ? qsTr("Downloading the model… %1 %").arg(Math.floor(Cutout.progress * 100))
+                         : Cutout.hasModel ? qsTr("Model downloaded") : qsTr("Model not downloaded")
+                    subtitle: qsTr("%1 MB. Runs on this computer with ONNX Runtime (onnxruntime-cpu on Arch)").arg(Cutout.modelMegabytes)
+                    TextButton {
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: "tonal"
+                        text: Cutout.state === "downloading" ? qsTr("Cancel") : Cutout.hasModel ? qsTr("Remove") : qsTr("Download")
+                        onClicked: Cutout.state === "downloading" ? Cutout.cancel() : Cutout.hasModel ? Cutout.removeModel() : Cutout.download()
+                    }
+                }
+
                 // ------------------------------------------------ Copy text
                 SectionLabel { text: qsTr("Copy text") }
                 SettingRow {

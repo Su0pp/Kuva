@@ -63,8 +63,9 @@ Item {
     function setEdit(e) { current.edit = e }
     // `adj` holds colour adjustments (exposure, brightness, contrast, saturation, warmth,
     // each -100..100), or null for none.
+    // `cut` is a copy of the picture without its background (see src/cutout.h), or null.
     // `marks` is the markup (see src/markup.h), or null for none.
-    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, tilt: 0, crop: null, adj: null, marks: null })
+    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, tilt: 0, crop: null, adj: null, marks: null, cut: null })
     // The crop applied on screen right now (none while cropping).
     readonly property var shownCrop: current.crop
     // Shows the picture without its colour adjustments (hold to compare).
@@ -419,6 +420,9 @@ Item {
 
         property var edit: view.noEdit
         property bool animateEdits: false
+        readonly property string cut: edit.cut || ""
+        readonly property bool cutShown: cut !== "" && cutStill.status === Image.Ready
+        onCutShownChanged: if (oversized) detail.renew()
         readonly property var redactions: ((isFront ? view.shownMarks : edit.marks) || []).filter(m => m.type === "blur" || m.type === "pixelate")
         readonly property int rot: ((edit.rot % 360) + 360) % 360
         readonly property real tilt: isFront && view.cropping ? view.cropTilt : edit.tilt || 0
@@ -579,7 +583,7 @@ Item {
                 // Shows through transparent pixels. Tiles stay screen-sized at any zoom.
                 Item {
                     anchors.fill: parent
-                    visible: layer.alpha && layer.ready
+                    visible: (layer.alpha || layer.cutShown) && layer.ready
                     Image {
                         anchors.fill: parent
                         visible: view.backdrop === "checker"
@@ -602,7 +606,7 @@ Item {
                     asynchronous: true
                     cache: false
                     smooth: true
-                    visible: still.status !== Image.Ready || still.opacity < 1 || !layer.stillUseful
+                    visible: !layer.cutShown && (still.status !== Image.Ready || still.opacity < 1 || !layer.stillUseful)
                 }
                 Image {
                     id: still
@@ -620,8 +624,21 @@ Item {
                     mipmap: !layer.oversized
                     // Fades in over the quick preview; hidden under a sharp vector render,
                     // or its blocky edges show through.
-                    opacity: sharp.shown || status !== Image.Ready || !layer.stillUseful ? 0 : 1
-                    Behavior on opacity { enabled: layer.quickReady; NumberAnimation { duration: Theme.medium } }
+                    opacity: sharp.shown || status !== Image.Ready || !layer.stillUseful || layer.cutShown ? 0 : 1
+                    Behavior on opacity { enabled: layer.quickReady || (layer.animateEdits && !layer.vector); NumberAnimation { duration: Theme.medium } }
+                }
+                Image {
+                    id: cutStill
+                    colorSpace.namedColorSpace: ColorSpace.SRgb
+                    anchors.fill: parent
+                    source: layer.cut !== "" ? "file://" + layer.cut.split("/").map(encodeURIComponent).join("/") : ""
+                    sourceSize: layer.oversized ? still.sourceSize : undefined
+                    asynchronous: true
+                    cache: false
+                    smooth: still.smooth
+                    antialiasing: still.antialiasing
+                    mipmap: still.mipmap
+                    visible: layer.cutShown
                 }
                 // Huge images are decoded at most maxTexture pixels on a side, or the GPU can't hold them.
                 Binding {
@@ -650,6 +667,8 @@ Item {
                         want = ""
                         detailA.source = ""; detailB.source = ""
                     }
+                    // The same part from another file.
+                    function renew() { reset(); detailSettle.restart() }
                     function request() {
                         if (!layer.oversized || !layer.isFront || !layer.ready) { want = ""; return }
                         // Screen pixels per image pixel against what the base holds.
@@ -671,7 +690,7 @@ Item {
                         want = key
                         const back = front === 0 ? detailB : detailA
                         back.rx = x; back.ry = y; back.rw = w; back.rh = h
-                        back.source = "image://region/" + key + "/" + encodeURIComponent(layer.path)
+                        back.source = "image://region/" + key + "/" + encodeURIComponent(layer.cutShown ? layer.cut : layer.path)
                         back.check()
                     }
                     Timer { id: detailSettle; interval: 160; onTriggered: detail.request() }

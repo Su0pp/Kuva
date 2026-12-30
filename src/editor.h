@@ -33,18 +33,21 @@ public:
     explicit Editor(QObject *parent = nullptr) : QObject(parent) {}
     bool busy() const { return m_busy; }
 
-    // Can the edited image be written back in the file's own format?
-    Q_INVOKABLE bool canReplace(const QString &path) const;
+    // Can the edited image be written back in the file's own format? `transparent`: with
+    // see-through parts, which JPEG and some others can't keep.
+    Q_INVOKABLE bool canReplace(const QString &path, bool transparent = false) const;
     // The name "Save a copy" would use, e.g. "photo-edited.jpg".
-    Q_INVOKABLE QString copyPath(const QString &path) const;
+    Q_INVOKABLE QString copyPath(const QString &path, bool transparent = false) const;
     // A JPEG Kuva can rotate and flip without re-encoding?
     Q_INVOKABLE static bool isLosslessJpeg(const QString &path);
 
+    // `cutout`: the picture without its background (see cutout.h), used in place of the file's
+    // own pixels; empty for none.
     // Save the edits. A JPEG with only rotate/flip edits is saved losslessly: only its
     // orientation tag changes. Emits saved().
     Q_INVOKABLE void save(const QString &path, int rotation, bool flipH, bool flipV,
                           double tilt, const QRectF &crop, const QVariantMap &adjust, const QVariantList &marks,
-                          bool replace);
+                          const QString &cutout, bool replace);
 
     // Rotate/flip a JPEG in place without re-encoding. Emits rotated().
     Q_INVOKABLE void rotateLossless(const QString &path, int rotation, bool flipH, bool flipV);
@@ -53,8 +56,8 @@ public:
     Q_INVOKABLE QVariantList exportFormats() const;
 
     // Export with options: path, target, format, longest (0 = original size), quality,
-    // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, tilt, crop (rect), adjust (map), marks (list).
-    // Emits exported().
+    // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, tilt, crop (rect), adjust (map), marks (list),
+    // cutout (path). Emits exported().
     Q_INVOKABLE void exportImage(const QVariantMap &options);
 
     // The same work done right here (for Batch, on its own threads).

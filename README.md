@@ -89,6 +89,8 @@
   exporting. Hold the compare button or `\` to see the original.
 - Curves and levels, for all colours or for red, green and blue apart, over a histogram that
   follows the sliders. Levels can be stretched to the full range with one button.
+- Remove the background (B): the subject stays, the rest becomes transparent. It runs on your
+  computer with ONNX Runtime and a model (179 MB) that Kuva offers to download the first time.
 - Markup (M): pen, highlighter, line, arrow, box, ellipse, text and numbered steps, in nine
   Tokyo Night colours or any other, and three sizes. Boxes and ellipses can be outlined, tinted
   or filled. A spotlight darkens everything around it, and blur and pixelate hide faces, names
@@ -147,6 +149,8 @@ Optional:
   xdg-desktop-portal-gtk or -kde): for the system's file picker
 - **hyprpaper** or **awww** (formerly swww): for "Set as wallpaper"
 - **ffmpeg**: lets wallpaper colours work with video wallpapers
+- **ONNX Runtime** (`onnxruntime-cpu` on Arch): for removing the background. It isn't needed
+  to build Kuva.
 - **tesseract** and its language data: for "Copy text" (found at run time, no rebuild
   needed)
 - **Google Sans**: the intended font (any sans-serif works as a fallback)
@@ -159,6 +163,7 @@ Optional:
 sudo pacman -S --needed qt6-base qt6-declarative qt6-svg qt6-shadertools qt6-imageformats cmake ninja
 sudo pacman -S --needed kimageformats libraw   # optional: AVIF, HEIC, JXL, RAW…
 sudo pacman -S --needed tesseract tesseract-data-eng   # optional: Copy text (add e.g. tesseract-data-fin)
+sudo pacman -S --needed onnxruntime-cpu   # optional: Remove the background
 ```
 
 ### Debian / Ubuntu
@@ -256,6 +261,7 @@ While editing:
 | ← / → (+ Shift) | Straighten by 0.1° (1°), while cropping |
 | A | Colour adjustments |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste the adjustments (in edit mode) |
+| B | Remove the background, or bring it back |
 | M | Markup (Enter when done) |
 | `\` (hold) | Show the original colours |
 | Ctrl+Z | Undo |
@@ -324,6 +330,8 @@ src/
   ocr.*             reads text with tesseract (Copy text)
   batch.*           one action on many files (the grid's selection)
   duplicates.*      finds copies and similar shots by looking at the pictures
+  cutout.*          removing the background: starting the work, the model download
+  cutouttool.*      the work itself, in a process of its own
   curves.*          levels and curves, for saving and for the preview
   systempicker.*    the system's file picker, through xdg-desktop-portal
   colourpicker.*    exact pixel colours for the picker
@@ -365,3 +373,8 @@ of the License, or (at your option) any later version. See [LICENSE](LICENSE).
 
 The bundled Material Design Icons paths are under the Apache License 2.0, which is
 compatible with GPL-3.0.
+
+`third_party/onnxruntime` holds a header of [ONNX Runtime](https://github.com/microsoft/onnxruntime),
+under the MIT license. The model is [ISNet](https://github.com/xuebinqin/DIS), in the version the
+[rembg](https://github.com/danielgatis/rembg) project provides; it is downloaded separately and is
+not part of Kuva.

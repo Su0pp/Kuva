@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.18.0 LANGUAGES CXX)
+project(kuva VERSION 0.19.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Gui DBus Qml Quick ShaderTools)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Gui DBus Network Qml Quick ShaderTools)
 qt_standard_project_setup()
 
 qt_add_executable(kuva
@@ -23,6 +23,8 @@ qt_add_executable(kuva
     src/colours.h
     src/colourpicker.h src/colourpicker.cpp
     src/curves.h src/curves.cpp
+    src/cutout.h src/cutout.cpp
+    src/cutouttool.h src/cutouttool.cpp
     src/systempicker.h src/systempicker.cpp
     src/shellstate.h src/scaledload.h
     src/actions.h src/actions.cpp
@@ -85,6 +87,7 @@ qt_add_qml_module(kuva
 )
 
 target_include_directories(kuva PRIVATE src)
+target_include_directories(kuva SYSTEM PRIVATE third_party/onnxruntime)
 target_compile_definitions(kuva PRIVATE PROJECT_VERSION_STRING="${PROJECT_VERSION}")
 
 # Shaders: colour adjustments and blur markup (qrc:/Kuva/*.frag.qsb).
@@ -94,7 +97,7 @@ qt_add_shaders(kuva "kuva_shaders"
     FILES shaders/adjust.frag shaders/blur.frag
 )
 
-target_link_libraries(kuva PRIVATE Qt6::Gui Qt6::DBus Qt6::Qml Qt6::Quick)
+target_link_libraries(kuva PRIVATE ${CMAKE_DL_LIBS} Qt6::Gui Qt6::DBus Qt6::Network Qt6::Qml Qt6::Quick)
 
 include(GNUInstallDirs)
 install(TARGETS kuva RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
