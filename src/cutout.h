@@ -10,6 +10,8 @@
 #include <QTemporaryDir>
 #include <memory>
 
+#include <QJsonObject>
+
 class QNetworkAccessManager;
 class QNetworkReply;
 class QProcess;
@@ -40,6 +42,11 @@ public:
 
     // Ends in finished(), failed(), needsEngine() or needsModel(). A new call replaces the last.
     Q_INVOKABLE void start(const QString &path);
+    // The same, for what a loop is drawn around: [x0, y0, x1, y1, …] in the picture's own
+    // pixels. `exact` keeps all that is inside; `base` is an earlier result to add it to.
+    Q_INVOKABLE void startAround(const QString &path, const QVariantList &loop, bool exact, const QString &base);
+    // The last thing asked for once more, such as after downloading the model.
+    Q_INVOKABLE void retry();
     // Stops the work or the download.
     Q_INVOKABLE void cancel();
     // Ends in modelReady() or downloadFailed().
@@ -50,7 +57,8 @@ signals:
     void stateChanged();
     void progressChanged();
     void modelChanged();
-    void finished(const QString &path, const QString &file);
+    // `keptLoop`: nothing stood out inside the loop, so all of it was kept.
+    void finished(const QString &path, const QString &file, bool keptLoop);
     void failed(const QString &path, const QString &message);
     void needsEngine();
     void needsModel();
@@ -60,7 +68,8 @@ signals:
 private:
     static QString modelPath();
     void setState(const QString &state);
-    void run(const QString &path);
+    void begin();
+    void run();
     QProcess *tool(const QStringList &args);
 
     QString m_state;
@@ -72,4 +81,6 @@ private:
     QNetworkAccessManager *m_network = nullptr;
     std::unique_ptr<QTemporaryDir> m_dir;
     QHash<QString, QString> m_done;     // picture (with its date and size) → result
+    QString m_path;
+    QJsonObject m_job;                  // what cutouttool is told
 };

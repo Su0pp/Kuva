@@ -27,6 +27,11 @@ void redact(QImage &img, const QVariantList &marks);
 // Runs after the crop and the colour adjustments, so markup keeps its colours.
 void annotate(QImage &img, const QVariantList &marks, const QPointF &offset);
 
+// Brush strokes on a picture without its background: { type "keep" or "erase", width,
+// points }, in the picture's own pixels, before any turning. "keep" brings back what
+// `original` has there. The same in shaders/cutbrush.frag.
+void brush(QImage &cutout, const QImage &original, const QVariantList &strokes);
+
 bool hasAnnotations(const QVariantList &marks);
 
 } // namespace Markup

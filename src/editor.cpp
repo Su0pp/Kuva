@@ -232,7 +232,9 @@ struct Editor::Job
     QRectF crop;
     Adjustments adjust;
     QVariantList marks;
-    QString cutout;         // read instead of `path` for the pixels
+    bool transparent = false;
+    QString cutout;         // read instead of `path` for the pixels, when not empty
+    QVariantList strokes;   // keeping and erasing, on top of that
     bool replace = false;
     QByteArray format;      // empty: from the target's extension
     int longest = 0;        // 0: original size
@@ -241,8 +243,15 @@ struct Editor::Job
     bool lossless = false;  // only change the JPEG orientation tag
 };
 
+void Editor::setCutout(Job &job, const QVariantMap &c)
+{
+    job.transparent = !c.isEmpty();
+    job.cutout = c.value(QStringLiteral("file")).toString();
+    job.strokes = c.value(QStringLiteral("marks")).toList();
+}
+
 void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, double tilt, const QRectF &crop,
-                  const QVariantMap &adjust, const QVariantList &marks, const QString &cutout, bool replace)
+                  const QVariantMap &adjust, const QVariantList &marks, const QVariantMap &cutout, bool replace)
 {
     Job job;
     job.path = path;
@@ -253,11 +262,11 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, dou
     job.crop = crop;
     job.adjust = Adjustments::fromMap(adjust);
     job.marks = marks;
-    job.cutout = cutout;
+    setCutout(job, cutout);
     job.replace = replace;
     job.quality = m_quality;
-    job.lossless = tilt == 0 && crop.isEmpty() && job.adjust.isIdentity() && marks.isEmpty() && cutout.isEmpty() && isLosslessJpeg(path);
-    job.target = replace ? path : (job.lossless ? uniqueCopyPath(path, QFileInfo(path).suffix()) : copyPath(path, !cutout.isEmpty()));
+    job.lossless = tilt == 0 && crop.isEmpty() && job.adjust.isIdentity() && marks.isEmpty() && !job.transparent && isLosslessJpeg(path);
+    job.target = replace ? path : (job.lossless ? uniqueCopyPath(path, QFileInfo(path).suffix()) : copyPath(path, job.transparent));
     start(job, 0);
 }
 
@@ -289,7 +298,7 @@ Editor::Job Editor::exportJob(const QVariantMap &o)
     job.crop = o.value(QStringLiteral("crop")).toRectF();
     job.adjust = Adjustments::fromMap(o.value(QStringLiteral("adjust")).toMap());
     job.marks = o.value(QStringLiteral("marks")).toList();
-    job.cutout = o.value(QStringLiteral("cutout")).toString();
+    setCutout(job, o.value(QStringLiteral("cutout")).toMap());
     job.replace = job.target == job.path;
     return job;
 }
@@ -335,18 +344,20 @@ bool Editor::process(const Job &job, QString *error)
         if (!Exif::setJpegOrientation(bytes, o)) { *error = tr("Couldn't update the orientation."); return false; }
     } else {
         QBuffer buf;
-        if (job.cutout.isEmpty()) {
-            buf.setData(original);
-        } else {
-            QFile cut(job.cutout);
-            if (!cut.open(QIODevice::ReadOnly)) { *error = tr("The picture without its background is gone; remove it again."); return false; }
-            buf.setData(cut.readAll());
-        }
+        buf.setData(original);
         buf.open(QIODevice::ReadOnly);
         QImageReader reader(&buf);
         reader.setAutoTransform(true);
         QImage img = reader.read();
         if (img.isNull()) { *error = reader.errorString(); return false; }
+        if (job.transparent) {
+            const QImage whole = img;
+            if (!job.cutout.isEmpty() && !img.load(job.cutout)) {
+                *error = tr("The picture without its background is gone; remove it again.");
+                return false;
+            }
+            Markup::brush(img, whole, job.strokes);
+        }
         const int longest = std::max(img.width(), img.height());
         img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.tilt, job.crop, job.marks, error);
         if (img.isNull()) return false;

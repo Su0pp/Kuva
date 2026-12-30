@@ -63,11 +63,17 @@ Item {
     function setEdit(e) { current.edit = e }
     // `adj` holds colour adjustments (exposure, brightness, contrast, saturation, warmth,
     // each -100..100), or null for none.
-    // `cut` is a copy of the picture without its background (see src/cutout.h), or null.
+    // `cut` is null, or { file, marks } for a picture with some of its background gone: the copy
+    // src/cutout.h made ("" for none, the whole picture) and brush strokes on it, which keep or
+    // erase (see src/markup.h).
     // `marks` is the markup (see src/markup.h), or null for none.
     readonly property var noEdit: ({ rot: 0, fh: false, fv: false, tilt: 0, crop: null, adj: null, marks: null, cut: null })
     // The crop applied on screen right now (none while cropping).
     readonly property var shownCrop: current.crop
+    // A brush stroke still being painted, shown on top of the ones in `edit.cut`.
+    property var stroke: null
+    // Shows what has been removed faintly, to draw around it or brush it back.
+    property bool ghost: false
     // Shows the picture without its colour adjustments (hold to compare).
     property bool adjustBypass: false
     // Colours are being picked: clicks belong to the picker.
@@ -420,8 +426,13 @@ Item {
 
         property var edit: view.noEdit
         property bool animateEdits: false
-        readonly property string cut: edit.cut || ""
-        readonly property bool cutShown: cut !== "" && cutStill.status === Image.Ready
+        readonly property string cut: edit.cut ? edit.cut.file : ""
+        readonly property bool cutShown: !!edit.cut && (cut === "" || cutStill.status === Image.Ready)
+        readonly property var strokes: (edit.cut ? edit.cut.marks : []).concat(isFront && view.stroke ? [view.stroke] : [])
+        readonly property bool brushed: strokes.length > 0
+        // Between the view and the picture's own pixels, through every turn and crop.
+        function toOwn(x, y) { const p = flipBox.mapFromItem(view, x, y); return Qt.point(p.x / k, p.y / k) }
+        function fromOwn(x, y) { return flipBox.mapToItem(view, x * k, y * k) }
         onCutShownChanged: if (oversized) detail.renew()
         readonly property var redactions: ((isFront ? view.shownMarks : edit.marks) || []).filter(m => m.type === "blur" || m.type === "pixelate")
         readonly property int rot: ((edit.rot % 360) + 360) % 360
@@ -583,7 +594,7 @@ Item {
                 // Shows through transparent pixels. Tiles stay screen-sized at any zoom.
                 Item {
                     anchors.fill: parent
-                    visible: (layer.alpha || layer.cutShown) && layer.ready
+                    visible: (layer.alpha || layer.cutShown || layer.brushed) && layer.ready
                     Image {
                         anchors.fill: parent
                         visible: view.backdrop === "checker"
@@ -624,7 +635,8 @@ Item {
                     mipmap: !layer.oversized
                     // Fades in over the quick preview; hidden under a sharp vector render,
                     // or its blocky edges show through.
-                    opacity: sharp.shown || status !== Image.Ready || !layer.stillUseful || layer.cutShown ? 0 : 1
+                    opacity: sharp.shown || status !== Image.Ready || !layer.stillUseful ? 0
+                           : layer.cutShown || layer.brushed ? (layer.isFront && view.ghost ? 0.22 : 0) : 1
                     Behavior on opacity { enabled: layer.quickReady || (layer.animateEdits && !layer.vector); NumberAnimation { duration: Theme.medium } }
                 }
                 Image {
@@ -638,7 +650,52 @@ Item {
                     smooth: still.smooth
                     antialiasing: still.antialiasing
                     mipmap: still.mipmap
-                    visible: layer.cutShown
+                    visible: layer.cutShown && layer.cut !== "" && !layer.brushed
+                }
+                // With brush strokes on it.
+                Loader {
+                    id: brushed
+                    // (Inside the component, `layer` would mean its own Item.layer.)
+                    readonly property bool cut: layer.cut !== "" && layer.cutShown
+                    readonly property var strokes: layer.strokes
+                    readonly property real w: layer.naturalW
+                    readonly property real h: layer.naturalH
+                    anchors.fill: parent
+                    active: layer.brushed
+                    sourceComponent: ShaderEffect {
+                        property variant original: still
+                        property variant cutout: brushed.cut ? cutStill : still
+                        property variant strokes: ShaderEffectSource { sourceItem: strokeCanvas; hideSource: true; visible: false }
+                        fragmentShader: "qrc:/Kuva/cutbrush.frag.qsb"
+                        Canvas {
+                            id: strokeCanvas
+                            readonly property real f: Math.min(1, 2048 / Math.max(1, brushed.w, brushed.h))
+                            readonly property var list: brushed.strokes
+                            width: Math.max(1, Math.round(brushed.w * f))
+                            height: Math.max(1, Math.round(brushed.h * f))
+                            onListChanged: requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.reset()
+                                ctx.clearRect(0, 0, width, height)
+                                ctx.scale(width / brushed.w, height / brushed.h)
+                                ctx.lineCap = "round"
+                                ctx.lineJoin = "round"
+                                for (const m of list) {
+                                    const p = m.points, n = p.length / 2
+                                    ctx.strokeStyle = m.type === "keep" ? "#ffffff" : "#000000"
+                                    ctx.lineWidth = m.width
+                                    ctx.beginPath()
+                                    ctx.moveTo(p[0], p[1])
+                                    if (n === 1) ctx.lineTo(p[0] + 0.01, p[1])
+                                    for (let i = 1; i < n - 1; ++i)
+                                        ctx.quadraticCurveTo(p[2 * i], p[2 * i + 1], (p[2 * i] + p[2 * i + 2]) / 2, (p[2 * i + 1] + p[2 * i + 3]) / 2)
+                                    if (n > 1) ctx.lineTo(p[2 * n - 2], p[2 * n - 1])
+                                    ctx.stroke()
+                                }
+                            }
+                        }
+                    }
                 }
                 // Huge images are decoded at most maxTexture pixels on a side, or the GPU can't hold them.
                 Binding {
@@ -657,6 +714,7 @@ Item {
                 Item {
                     id: detail
                     anchors.fill: parent
+                    visible: !layer.brushed
                     property int front: 0
                     property string want: ""
                     readonly property real dpr: Screen.devicePixelRatio > 0 ? Screen.devicePixelRatio : 1
@@ -690,7 +748,7 @@ Item {
                         want = key
                         const back = front === 0 ? detailB : detailA
                         back.rx = x; back.ry = y; back.rw = w; back.rh = h
-                        back.source = "image://region/" + key + "/" + encodeURIComponent(layer.cutShown ? layer.cut : layer.path)
+                        back.source = "image://region/" + key + "/" + encodeURIComponent(layer.cutShown && layer.cut !== "" ? layer.cut : layer.path)
                         back.check()
                     }
                     Timer { id: detailSettle; interval: 160; onTriggered: detail.request() }

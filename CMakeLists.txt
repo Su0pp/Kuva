@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(kuva VERSION 0.19.0 LANGUAGES CXX)
+project(kuva VERSION 0.20.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -68,6 +68,7 @@ set(KUVA_QML
     qml/RatioMenu.qml
     qml/ColourMenu.qml
     qml/CurvesCard.qml
+    qml/CutOverlay.qml
 )
 set_source_files_properties(qml/Theme.qml qml/Icons.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Put the QML next to the module's qmldir (qrc:/Kuva/Main.qml) on every Qt 6 version.
@@ -95,6 +96,7 @@ qt_add_shaders(kuva "kuva_shaders"
     PREFIX "/Kuva"
     BASE shaders
     FILES shaders/adjust.frag shaders/blur.frag
+        shaders/cutbrush.frag
 )
 
 target_link_libraries(kuva PRIVATE ${CMAKE_DL_LIBS} Qt6::Gui Qt6::DBus Qt6::Network Qt6::Qml Qt6::Quick)

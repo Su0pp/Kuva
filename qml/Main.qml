@@ -452,34 +452,73 @@ Window {
     }
     // Leaves edit mode; `discard` also drops unsaved edits from the view.
     // ---- Removing the background ----
-    property bool askModel: false   // offers the download
-    function toggleCut() {
-        if (Cutout.state !== "" || askModel) { cancelCut(); return }
-        if (viewer.edit.cut) { changeCut(null); return }
-        Cutout.start(ImageList.currentPath)
+    property bool cutting: false
+    property bool askModel: false       // offers the download
+    property string cutTool: "loop"     // "loop", "keep" or "erase"
+    property bool cutExact: String(Settings.value("cut/exact", false)) === "true"
+    onCutExactChanged: Settings.setValue("cut/exact", cutExact)
+    property real cutBrush: Number(Settings.value("cut/brush", 35))     // 1 to 100
+    onCutBrushChanged: Settings.setValue("cut/brush", cutBrush)
+    property bool cutMore: false        // the loop being worked on adds to what is there
+    readonly property bool cutBusy: Cutout.state !== "" || askModel
+    Binding { target: viewer; property: "ghost"; value: win.cutting && win.cutTool !== "erase" }
+    function startCut() {
+        if (!editing || viewer.cropping) return
+        if (marking) endMarkup()
+        adjustOpen = false
+        viewer.barsBelow = true
+        if (viewer.mode === "fit") viewer.setMode("fit", true)
+        cutTool = "loop"
+        cutting = true
+    }
+    function endCut() {
+        cancelCut()
+        cutting = false
+        viewer.barsBelow = false
+        if (viewer.mode === "fit") viewer.setMode("fit", true)
     }
     function cancelCut() { askModel = false; Cutout.cancel() }
-    function changeCut(file) {
+    function changeCut(c) {
         endAdjustGesture()
         remember()
         confirmReplace = false
-        viewer.setEdit(editWith({ cut: file }))
+        viewer.setEdit(editWith({ cut: c }))
+    }
+    function cutWhole() {
+        if (cutBusy) return
+        cutMore = false
+        Cutout.start(ImageList.currentPath)
+    }
+    function cutAround(points, more) {
+        const file = viewer.edit.cut ? viewer.edit.cut.file : ""
+        cutMore = more && file !== ""
+        Cutout.startAround(ImageList.currentPath, points, cutExact, cutMore ? file : "")
+    }
+    function brushCut(m) {
+        const c = viewer.edit.cut
+        if (!c && m.type === "keep") { toast.show(qsTr("Nothing has been removed yet")); return }
+        changeCut({ file: c ? c.file : "", marks: (c ? c.marks : []).concat([m]) })
     }
     Connections {
         target: Cutout
-        function onFinished(path, file) { if (win.editing && path === ImageList.currentPath) win.changeCut(file) }
+        function onFinished(path, file, keptLoop) {
+            if (!win.cutting || path !== ImageList.currentPath) return
+            // Strokes belong to what they were made on.
+            win.changeCut({ file: file, marks: win.cutMore && viewer.edit.cut ? viewer.edit.cut.marks : [] })
+            if (keptLoop) toast.show(qsTr("Nothing stood out in there, so all of it was kept"))
+        }
         function onFailed(path, message) {
-            toast.show(message === "" ? qsTr("Couldn't tell the subject from the background")
+            toast.show(message === "" ? qsTr("Couldn't tell the subject from the background. Try drawing around it.")
                                       : qsTr("Couldn't remove the background: %1").arg(message))
         }
-        function onNeedsEngine() { toast.show(qsTr("Removing the background needs ONNX Runtime (onnxruntime-cpu on Arch)")) }
-        function onNeedsModel() { win.askModel = win.editing }
-        function onModelReady() { if (win.editing) Cutout.start(ImageList.currentPath); else toast.show(qsTr("The model is ready")) }
+        function onNeedsEngine() { toast.show(qsTr("This needs ONNX Runtime (onnxruntime-cpu on Arch). An exact outline works without it.")) }
+        function onNeedsModel() { win.askModel = win.cutting }
+        function onModelReady() { if (win.cutting) Cutout.retry(); else toast.show(qsTr("The model is ready")) }
         function onDownloadFailed(message) { toast.show(qsTr("Couldn't download the model: %1").arg(message)) }
     }
 
     function endEdit(discard) {
-        cancelCut()
+        if (cutting) endCut()
         if (viewer.cropping)
             viewer.cropping = false
         if (discard && dirty) {
@@ -504,6 +543,7 @@ Window {
         if (!editing || viewer.cropping)
             return
         if (marking) endMarkup()
+        if (cutting) endCut()
         adjustOpen = !adjustOpen
     }
     function setAdjust(key, value) {
@@ -899,13 +939,12 @@ Window {
         const e = viewer.edit
         const c = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
         savingReplace = replace
-        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, e.tilt || 0, c, e.adj || {}, e.marks || [], e.cut || "", replace)
+        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, e.tilt || 0, c, e.adj || {}, e.marks || [], e.cut || {}, replace)
     }
     property bool savingReplace: false
     Timer { id: replaceTimer; interval: 3500; onTriggered: win.confirmReplace = false }
     Timer { id: escTimer; interval: 3000; onTriggered: win.escArmed = false }
     function escapeEdit() {
-        if (Cutout.state !== "" || askModel) { cancelCut(); return }
         if (dirty && !escArmed) {
             escArmed = true
             escTimer.restart()
@@ -926,6 +965,7 @@ Window {
             win.editing = false
             win.adjustOpen = false
             win.marking = false
+            if (win.cutting) win.endCut()
             win.forgetHistory()
             const lossless = message === "lossless"
             if (win.savingReplace) {
@@ -1169,6 +1209,21 @@ Window {
             onChanged: (marks, begin) => win.setMarks(marks, begin)
             onToolRequested: (tool) => win.markTool = tool
             onTypingFinished: root.forceActiveFocus()
+        }
+
+        CutOverlay {
+            anchors.fill: viewer
+            view: viewer
+            active: win.cutting
+            tool: win.cutTool
+            working: win.cutBusy
+            // From a few pixels to a quarter of the picture.
+            brushWidth: {
+                const side = Math.max(viewer.current.naturalW, viewer.current.naturalH), s = win.cutBrush / 100
+                return Math.max(2, side * (0.002 + 0.25 * s * s))
+            }
+            onOutlined: (points, more) => win.cutAround(points, more)
+            onStroked: (m) => win.brushCut(m)
         }
 
         PickerOverlay {
@@ -1556,7 +1611,7 @@ Window {
 
             // Tools
             Row {
-                visible: !win.cropping && !win.marking
+                visible: !win.cropping && !win.marking && !win.cutting
                 spacing: 2
                 IconButton { icon: Icons.close; tip: qsTr("Stop editing (Esc)"); onClicked: win.escapeEdit() }
                 Item { width: 6; height: 1 }
@@ -1568,7 +1623,7 @@ Window {
                 IconButton { icon: Icons.flip_v; tip: qsTr("Flip vertically (V)"); onClicked: win.flip(false) }
                 IconButton { icon: Icons.crop; tip: qsTr("Crop (C)"); checked: viewer.edit.crop !== null; onClicked: win.startCrop() }
                 IconButton { icon: Icons.tune; tip: qsTr("Adjust colours (A)"); checked: win.adjustOpen; onClicked: win.toggleAdjust() }
-                IconButton { icon: Icons.cut_out; tip: viewer.edit.cut ? qsTr("Bring the background back (B)") : qsTr("Remove the background (B)"); checked: !!viewer.edit.cut; onClicked: win.toggleCut() }
+                IconButton { icon: Icons.cut_out; tip: qsTr("Remove the background (B)"); checked: !!viewer.edit.cut; onClicked: win.startCut() }
                 IconButton { icon: Icons.markup; tip: qsTr("Markup (M)"); checked: !!viewer.edit.marks; onClicked: win.startMarkup() }
                 Item { width: 6; height: 1 }
                 Divider {}
@@ -1598,6 +1653,36 @@ Window {
                     busy: Editor.busy && !win.savingReplace
                     onClicked: win.save(false)
                 }
+                Item { width: 2; height: 1 }
+            }
+
+            // Removing the background
+            Row {
+                visible: win.cutting
+                spacing: 2
+                Item { width: 2; height: 1 }
+                TextButton {
+                    anchors.verticalCenter: parent.verticalCenter
+                    kind: "tonal"
+                    icon: Icons.auto_fix
+                    text: qsTr("Automatic")
+                    enabled: !win.cutBusy
+                    onClicked: win.cutWhole()
+                }
+                Item { width: 6; height: 1 }
+                Divider {}
+                Item { width: 6; height: 1 }
+                IconButton { icon: Icons.lasso; tip: qsTr("Draw around what to keep (2)"); checked: win.cutTool === "loop"; onClicked: win.cutTool = "loop" }
+                IconButton { icon: Icons.brush; tip: qsTr("Brush it back (3)"); checked: win.cutTool === "keep"; onClicked: win.cutTool = "keep" }
+                IconButton { icon: Icons.eraser; tip: qsTr("Erase (4)"); checked: win.cutTool === "erase"; onClicked: win.cutTool = "erase" }
+                Item { width: 6; height: 1 }
+                Divider {}
+                Item { width: 6; height: 1 }
+                IconButton { icon: Icons.undo; tip: qsTr("Undo (Ctrl+Z)"); enabled: win.history.length > 0 && !win.cutBusy; onClicked: win.undo() }
+                IconButton { icon: Icons.redo; tip: qsTr("Redo (Ctrl+Shift+Z)"); enabled: win.undone.length > 0 && !win.cutBusy; onClicked: win.redo() }
+                IconButton { icon: Icons.reset; tip: qsTr("Bring the whole background back"); enabled: !!viewer.edit.cut && !win.cutBusy; onClicked: win.changeCut(null) }
+                Item { width: 4; height: 1 }
+                TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Done"); onClicked: win.endCut() }
                 Item { width: 2; height: 1 }
             }
 
@@ -1673,13 +1758,14 @@ Window {
             }
         }
 
-        // What removing the background is up to, above the edit tools
+        // The chosen tool's options while removing the background, or how the work is going
         Pill {
             id: cutBar
-            readonly property bool shown: win.editing && !win.cropping && !win.marking && (Cutout.state !== "" || win.askModel)
+            readonly property bool shown: win.cutting
             // Keeps its words while it fades out.
-            property string mode: "working"
-            readonly property string now: win.askModel ? "ask" : Cutout.state
+            property string mode: "loop"
+            readonly property string now: !win.cutting ? "" : win.askModel ? "ask" : Cutout.state !== "" ? Cutout.state : win.cutTool === "loop" ? "loop" : "brush"
+            readonly property bool busy: mode !== "loop" && mode !== "brush"
             onNowChanged: if (now !== "") mode = now
             anchors.horizontalCenter: parent.horizontalCenter
             y: editBar.y - height - 10
@@ -1690,15 +1776,40 @@ Window {
             transformOrigin: Item.Bottom
             Behavior on opacity { NumberAnimation { duration: Theme.medium } }
             Item { width: 4; height: 1 }
-            Icon { anchors.verticalCenter: parent.verticalCenter; path: cutBar.mode === "working" ? Icons.cut_out : Icons.download; size: 20; color: Theme.blue }
+            Icon { anchors.verticalCenter: parent.verticalCenter; path: cutBar.mode === "loop" ? Icons.lasso : cutBar.mode === "brush" ? (win.cutTool === "keep" ? Icons.brush : Icons.eraser) : cutBar.mode === "working" ? Icons.cut_out : Icons.download; size: 20; color: Theme.blue }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: cutBar.mode === "ask" ? qsTr("This needs a model, downloaded once (%1 MB).\nYour pictures never leave this computer.").arg(Cutout.modelMegabytes)
                     : cutBar.mode === "downloading" ? qsTr("Downloading the model… %1 %").arg(Math.floor(Cutout.progress * 100))
-                    : qsTr("Finding the subject…")
+                    : cutBar.mode === "working" ? qsTr("Finding the edges…")
+                    : cutBar.mode === "brush" ? qsTr("Brush size")
+                    : win.cutExact ? qsTr("Draw exactly what to keep") : qsTr("Draw around what to keep")
                 color: Theme.text
                 font.family: Theme.font
                 font.pixelSize: Theme.textBody
+            }
+            Slider {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: cutBar.mode === "brush"
+                width: 220
+                from: 1; to: 100
+                value: win.cutBrush
+                onMoved: (v) => win.cutBrush = v
+            }
+            Divider { visible: cutBar.mode === "loop" }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: cutBar.mode === "loop"
+                text: qsTr("Exact outline")
+                color: Theme.textDim
+                font.family: Theme.font
+                font.pixelSize: Theme.textBody
+            }
+            Switch {
+                anchors.verticalCenter: parent.verticalCenter
+                visible: cutBar.mode === "loop"
+                checked: win.cutExact
+                onToggled: win.cutExact = !checked
             }
             WavyProgress {
                 anchors.verticalCenter: parent.verticalCenter
@@ -1706,7 +1817,7 @@ Window {
                 width: 160
                 value: Cutout.progress
             }
-            TextButton { anchors.verticalCenter: parent.verticalCenter; kind: "text"; text: qsTr("Cancel"); onClicked: win.cancelCut() }
+            TextButton { anchors.verticalCenter: parent.verticalCenter; visible: cutBar.busy; kind: "text"; text: qsTr("Cancel"); onClicked: win.cancelCut() }
             TextButton {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: cutBar.mode === "ask"
@@ -2236,7 +2347,7 @@ Window {
         width: Math.min(360, Math.max(300, win.width * 0.28))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
-        x: win.paneOpen && !win.adjustOpen && !win.marking ? win.width - width : win.width
+        x: win.paneOpen && !win.adjustOpen && !win.marking && !win.cutting ? win.width - width : win.width
         visible: x < win.width
         imgW: viewer.current.naturalW
         imgH: viewer.current.naturalH
@@ -2290,9 +2401,9 @@ Window {
                 o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
                 o.adjust = e.adj || {}
                 o.marks = e.marks || []
-                o.cutout = e.cut || ""
+                o.cutout = e.cut || {}
             } else {
-                o.rotation = 0; o.flipH = false; o.flipV = false; o.tilt = 0; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []; o.cutout = ""
+                o.rotation = 0; o.flipH = false; o.flipV = false; o.tilt = 0; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []; o.cutout = {}
             }
             Editor.exportImage(o)
         }
@@ -2318,7 +2429,7 @@ Window {
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["+", "=", "Ctrl++", "Ctrl+="]; onActivated: { win.driver = viewer; viewer.zoomBy(1.25, true) } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["-", "Ctrl+-"]; onActivated: { win.driver = viewer; viewer.zoomBy(1 / 1.25, true) } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping); sequences: ["0", "Ctrl+0"]; onActivated: { win.driver = viewer; viewer.setMode("fit", true) } }
-    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping && !win.marking); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
+    Shortcut { enabled: !win.overlayOpen && (!win.gridOpen && !win.cropping && !win.marking && !win.cutting); sequence: "1"; onActivated: { win.driver = viewer; viewer.actualSize() } }
     Shortcut { enabled: !win.overlayOpen && (!win.gridOpen); sequence: "T"; onActivated: win.cycleBackdrop() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.gridOpen && !win.editing)); sequence: "S"; onActivated: win.stripWanted = !win.stripWanted }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (!win.editing && !win.slideshow)); sequence: "G"; onActivated: win.gridOpen ? win.closeGrid() : win.openGrid() }
@@ -2345,7 +2456,7 @@ Window {
     Shortcut { enabled: !win.overlayOpen && win.tools; sequence: "Ctrl+Shift+V"; onActivated: win.pasteAdjust() }
     Shortcut { enabled: !win.overlayOpen && (!win.editing && !win.gridOpen); sequence: "Ctrl+Shift+C"; onActivated: win.act("copyPath", "") }
     // Edit mode
-    readonly property bool tools: editing && !cropping && !marking
+    readonly property bool tools: editing && !cropping && !marking && !cutting
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["R", "]"]; onActivated: win.rotateBy(90) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequences: ["Shift+R", "["]; onActivated: win.rotateBy(-90) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "H"; onActivated: win.flip(true) }
@@ -2353,7 +2464,20 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "C"; onActivated: win.startCrop() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "A"; onActivated: win.toggleAdjust() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "M"; onActivated: win.startMarkup() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "B"; onActivated: win.toggleCut() }
+    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "B"; onActivated: win.startCut() }
+    // Removing the background
+    readonly property bool cutKeys: win.cutting && !win.overlayOpen
+    Shortcut { enabled: win.cutKeys; sequence: "1"; onActivated: win.cutWhole() }
+    Shortcut { enabled: win.cutKeys; sequence: "2"; onActivated: win.cutTool = "loop" }
+    Shortcut { enabled: win.cutKeys; sequence: "3"; onActivated: win.cutTool = "keep" }
+    Shortcut { enabled: win.cutKeys; sequence: "4"; onActivated: win.cutTool = "erase" }
+    Shortcut { enabled: win.cutKeys; sequence: "X"; onActivated: win.cutExact = !win.cutExact }
+    Shortcut { enabled: win.cutKeys; sequence: "["; onActivated: win.cutBrush = Math.max(1, win.cutBrush - 5) }
+    Shortcut { enabled: win.cutKeys; sequence: "]"; onActivated: win.cutBrush = Math.min(100, win.cutBrush + 5) }
+    Shortcut { enabled: win.cutKeys && !win.cutBusy; sequence: "Ctrl+Z"; onActivated: win.undo() }
+    Shortcut { enabled: win.cutKeys && !win.cutBusy; sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; onActivated: win.redo() }
+    Shortcut { enabled: win.cutKeys; sequence: "Escape"; onActivated: win.cutBusy ? win.cancelCut() : win.endCut() }
+    Shortcut { enabled: win.cutKeys && !win.cutBusy; sequences: ["Return", "Enter", "B"]; onActivated: win.endCut() }
     // Markup mode
     readonly property bool markKeys: win.marking && !win.overlayOpen && !colourMenu.open
     Shortcut { enabled: win.markKeys; sequence: "V"; onActivated: win.markTool = "select" }

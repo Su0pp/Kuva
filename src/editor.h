@@ -41,13 +41,13 @@ public:
     // A JPEG Kuva can rotate and flip without re-encoding?
     Q_INVOKABLE static bool isLosslessJpeg(const QString &path);
 
-    // `cutout`: the picture without its background (see cutout.h), used in place of the file's
-    // own pixels; empty for none.
+    // `cutout`, when some of the background is gone: { file, marks }, the picture as cutout.h
+    // left it (empty: whole) and the brush strokes on top (see Markup::brush).
     // Save the edits. A JPEG with only rotate/flip edits is saved losslessly: only its
     // orientation tag changes. Emits saved().
     Q_INVOKABLE void save(const QString &path, int rotation, bool flipH, bool flipV,
                           double tilt, const QRectF &crop, const QVariantMap &adjust, const QVariantList &marks,
-                          const QString &cutout, bool replace);
+                          const QVariantMap &cutout, bool replace);
 
     // Rotate/flip a JPEG in place without re-encoding. Emits rotated().
     Q_INVOKABLE void rotateLossless(const QString &path, int rotation, bool flipH, bool flipV);
@@ -57,7 +57,7 @@ public:
 
     // Export with options: path, target, format, longest (0 = original size), quality,
     // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, tilt, crop (rect), adjust (map), marks (list),
-    // cutout (path). Emits exported().
+    // cutout (map). Emits exported().
     Q_INVOKABLE void exportImage(const QVariantMap &options);
 
     // The same work done right here (for Batch, on its own threads).
@@ -78,6 +78,7 @@ signals:
 
 private:
     struct Job;
+    static void setCutout(Job &job, const QVariantMap &cutout);
     static Job exportJob(const QVariantMap &options);
     static bool process(const Job &job, QString *error);
     void start(const Job &job, int kind);

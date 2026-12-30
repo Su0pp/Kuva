@@ -5,6 +5,7 @@
 
 #include "colours.h"
 
+#include <QColorSpace>
 #include <QFont>
 #include <QFontMetricsF>
 #include <QPainter>
@@ -65,6 +66,28 @@ QPainterPath penPath(const QVariantList &pts)
 }
 
 } // namespace
+
+void brush(QImage &cutout, const QImage &original, const QVariantList &strokes)
+{
+    if (strokes.isEmpty())
+        return;
+    const QImage::Format format = cutout.depth() > 32 ? QImage::Format_RGBA64_Premultiplied : QImage::Format_ARGB32_Premultiplied;
+    const QColorSpace space = cutout.colorSpace();
+    cutout = cutout.convertToFormat(format);
+    const QImage from = original.convertToFormat(format);
+    QPainter p(&cutout);
+    p.setRenderHint(QPainter::Antialiasing);
+    // Puts exactly the brush's pixels there, see-through ones too.
+    p.setCompositionMode(QPainter::CompositionMode_Source);
+    for (const QVariant &v : strokes) {
+        const QVariantMap m = v.toMap();
+        const QBrush ink = str(m, "type") == QLatin1String("keep") ? QBrush(from) : QBrush(Qt::transparent);
+        p.strokePath(penPath(m.value(QStringLiteral("points")).toList()),
+                     QPen(ink, std::max(1.0, num(m, "width")), Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    }
+    p.end();
+    cutout.setColorSpace(space);
+}
 
 bool hasAnnotations(const QVariantList &marks)
 {

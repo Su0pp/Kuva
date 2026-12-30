@@ -11,6 +11,8 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkProxy>
 #include <QNetworkReply>
@@ -63,24 +65,53 @@ QProcess *Cutout::tool(const QStringList &args)
     return p;
 }
 
+// Tells a picture from what it was before a change.
+static QString keyOf(const QString &path)
+{
+    const QFileInfo fi(path);
+    return path + QLatin1Char('|') + QString::number(fi.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') + QString::number(fi.size());
+}
+
 void Cutout::start(const QString &path)
 {
     cancel();
-    const QFileInfo fi(path);
-    const QString key = path + QLatin1Char('|') + QString::number(fi.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') + QString::number(fi.size());
-    const QString done = m_done.value(key);
+    const QString done = m_done.value(keyOf(path));
     if (!done.isEmpty() && QFileInfo::exists(done)) {
-        emit finished(path, done);
+        emit finished(path, done, false);
         return;
     }
+    m_path = path;
+    m_job = { { QStringLiteral("picture"), path } };
+    begin();
+}
+
+void Cutout::startAround(const QString &path, const QVariantList &loop, bool exact, const QString &base)
+{
+    cancel();
+    m_path = path;
+    m_job = { { QStringLiteral("picture"), path }, { QStringLiteral("loop"), QJsonArray::fromVariantList(loop) },
+              { QStringLiteral("exact"), exact }, { QStringLiteral("base"), base } };
+    begin();
+}
+
+void Cutout::retry()
+{
+    if (m_path.isEmpty())
+        return;
+    cancel();
+    begin();
+}
+
+void Cutout::begin()
+{
     setState(QStringLiteral("working"));
-    if (m_engineSeen) {
-        run(path);
+    if (m_engineSeen || m_job.value(QLatin1String("exact")).toBool()) {
+        run();
         return;
     }
     // Without the engine there is no point in downloading the model either.
     QProcess *p = tool({ QStringLiteral("check") });
-    connect(p, &QProcess::finished, this, [this, p, path](int code, QProcess::ExitStatus status) {
+    connect(p, &QProcess::finished, this, [this, p](int code, QProcess::ExitStatus status) {
         if (p != m_process) return;
         m_process = nullptr;
         if (status != QProcess::NormalExit || code != CutoutTool::Done) {
@@ -89,21 +120,21 @@ void Cutout::start(const QString &path)
             return;
         }
         m_engineSeen = true;
-        run(path);
+        run();
     });
-    connect(p, &QProcess::errorOccurred, this, [this, p, path](QProcess::ProcessError e) {
+    connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart || p != m_process) return;
         m_process = nullptr;
         p->deleteLater();
         setState(QString());
-        emit failed(path, p->errorString());
+        emit failed(m_path, p->errorString());
     });
     p->start();
 }
 
-void Cutout::run(const QString &path)
+void Cutout::run()
 {
-    if (!hasModel()) {
+    if (!m_job.value(QLatin1String("exact")).toBool() && !hasModel()) {
         setState(QString());
         emit needsModel();
         return;
@@ -118,32 +149,38 @@ void Cutout::run(const QString &path)
                 QDir(cache + QLatin1Char('/') + d).removeRecursively();
         m_dir = std::make_unique<QTemporaryDir>(cache + QStringLiteral("/cutout-XXXXXX"));
     }
-    const QFileInfo fi(path);
-    const QString key = path + QLatin1Char('|') + QString::number(fi.lastModified().toMSecsSinceEpoch()) + QLatin1Char('|') + QString::number(fi.size());
+    const QString path = m_path;
+    const QString key = m_job.contains(QLatin1String("loop")) ? QString() : keyOf(path);
     const QString out = m_dir->filePath(QString::number(++m_count) + QStringLiteral(".png"));
-    QProcess *p = tool({ modelPath(), path, out });
+    QJsonObject job = m_job;
+    job.insert(QStringLiteral("model"), modelPath());
+    job.insert(QStringLiteral("out"), out);
+    QProcess *p = tool({ QStringLiteral("run") });
     connect(p, &QProcess::finished, this, [this, p, path, key, out](int code, QProcess::ExitStatus status) {
         if (p != m_process) return;
         m_process = nullptr;
         setState(QString());
-        if (status == QProcess::NormalExit && code == CutoutTool::Done && QFileInfo(out).size() > 0) {
-            m_done.insert(key, out);
-            emit finished(path, out);
+        const bool normal = status == QProcess::NormalExit;
+        if (normal && (code == CutoutTool::Done || code == CutoutTool::KeptLoop) && QFileInfo(out).size() > 0) {
+            if (!key.isEmpty()) m_done.insert(key, out);
+            emit finished(path, out, code == CutoutTool::KeptLoop);
             return;
         }
         QFile::remove(out);
-        if (code == CutoutTool::NoEngine && status == QProcess::NormalExit) {
+        if (code == CutoutTool::NoEngine && normal) {
             m_engineSeen = false;
             emit needsEngine();
-        } else if (code == CutoutTool::NoSubject && status == QProcess::NormalExit) {
+        } else if (code == CutoutTool::NoSubject && normal) {
             emit failed(path, QString());
         } else {
             const QString said = QString::fromLocal8Bit(p->readAllStandardError()).trimmed().section(QLatin1Char('\n'), -1).left(120);
             // Killed from outside: nearly always for want of memory.
-            emit failed(path, status == QProcess::CrashExit ? tr("it stopped unexpectedly, maybe out of memory") : said);
+            emit failed(path, normal ? said : tr("it stopped unexpectedly, maybe out of memory"));
         }
     });
     p->start();
+    p->write(QJsonDocument(job).toJson(QJsonDocument::Compact));
+    p->closeWriteChannel();
 }
 
 void Cutout::cancel()

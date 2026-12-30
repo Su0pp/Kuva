@@ -89,8 +89,10 @@
   exporting. Hold the compare button or `\` to see the original.
 - Curves and levels, for all colours or for red, green and blue apart, over a histogram that
   follows the sliders. Levels can be stretched to the full range with one button.
-- Remove the background (B): the subject stays, the rest becomes transparent. It runs on your
-  computer with ONNX Runtime and a model (179 MB) that Kuva offers to download the first time.
+- Remove the background (B): automatically, or by drawing loosely around what should stay; Shift
+  adds another loop. An exact outline keeps just what is inside it, and two brushes bring parts
+  back or erase them. It runs on your computer with ONNX Runtime and a model (179 MB) that Kuva
+  offers to download the first time; exact outlines and brushes work without either.
 - Markup (M): pen, highlighter, line, arrow, box, ellipse, text and numbered steps, in nine
   Tokyo Night colours or any other, and three sizes. Boxes and ellipses can be outlined, tinted
   or filled. A spotlight darkens everything around it, and blur and pixelate hide faces, names
@@ -261,7 +263,9 @@ While editing:
 | ← / → (+ Shift) | Straighten by 0.1° (1°), while cropping |
 | A | Colour adjustments |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste the adjustments (in edit mode) |
-| B | Remove the background, or bring it back |
+| B | Remove the background |
+| 1 / 2 / 3 / 4 | There: automatic, draw around, brush back, erase |
+| X, [ and ] | There: exact outline, brush size |
 | M | Markup (Enter when done) |
 | `\` (hold) | Show the original colours |
 | Ctrl+Z | Undo |
