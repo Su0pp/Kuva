@@ -46,7 +46,8 @@ Item {
             fillColor: root.color
             strokeColor: "transparent"
             strokeWidth: 0
-            PathPolyline { path: root.points() }
+            // Only worked out while it shows: most of these are hidden most of the time.
+            PathPolyline { path: root.visible && root.width > 0 ? root.points() : [] }
         }
     }
 }

@@ -384,7 +384,7 @@ bool Editor::process(const Job &job, QString *error)
         if (fmt == "jpeg" || fmt == "webp" || fmt == "avif" || fmt == "jxl" || fmt == "heif")
             writer.setQuality(job.quality);
         if (fmt == "png")
-            writer.setCompression(6);
+            writer.setCompression(50); // of 100; below 11 Qt doesn't compress at all
         if (!writer.write(img)) { *error = writer.errorString(); return false; }
         bytes = encoded.data();
         if (fmt == "jpeg")

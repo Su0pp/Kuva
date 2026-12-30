@@ -10,6 +10,10 @@
 #include <QQuickWindow>
 #include <QTimer>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
 #include "imagelist.h"
 #include "thumbnails.h"
 #include "bigimages.h"
@@ -18,6 +22,13 @@
 
 int main(int argc, char *argv[])
 {
+#ifdef __GLIBC__
+    // Image buffers get memory of their own, which goes back to the system the moment they
+    // are freed. Left to itself, glibc moves this limit up to 32 MB after the first big one
+    // and then holds on to hundreds of megabytes while browsing photos.
+    mallopt(M_MMAP_THRESHOLD, 1024 * 1024);
+#endif
+
     int code = 0;
     if (CutoutTool::run(argc, argv, &code))
         return code;

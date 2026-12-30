@@ -106,22 +106,31 @@ Ocr::~Ocr()
 void Ocr::refresh()
 {
     m_exe = QStandardPaths::findExecutable(QStringLiteral("tesseract"));
+    m_listed = false;
+    emit availableChanged();
+}
+
+QStringList Ocr::languages()
+{
+    if (m_listed)
+        return m_languages;
+    m_listed = true;
     m_languages.clear();
-    if (!m_exe.isEmpty()) {
-        // Quick (it only lists files), so done here.
-        QProcess proc;
-        proc.start(m_exe, { QStringLiteral("--list-langs") });
-        if (proc.waitForFinished(5000)) {
-            const QStringList lines = QString::fromUtf8(proc.readAllStandardOutput()).split(QLatin1Char('\n'));
-            for (const QString &l : lines) {
-                const QString code = l.trimmed();
-                if (!code.isEmpty() && !code.contains(QLatin1Char(' ')) && !code.endsWith(QLatin1Char(':'))
-                    && code != QLatin1String("osd") && code != QLatin1String("equ"))
-                    m_languages << code;
-            }
+    if (m_exe.isEmpty())
+        return m_languages;
+    // Quick (it only lists files), so done here.
+    QProcess proc;
+    proc.start(m_exe, { QStringLiteral("--list-langs") });
+    if (proc.waitForFinished(5000)) {
+        const QStringList lines = QString::fromUtf8(proc.readAllStandardOutput()).split(QLatin1Char('\n'));
+        for (const QString &l : lines) {
+            const QString code = l.trimmed();
+            if (!code.isEmpty() && !code.contains(QLatin1Char(' ')) && !code.endsWith(QLatin1Char(':'))
+                && code != QLatin1String("osd") && code != QLatin1String("equ"))
+                m_languages << code;
         }
     }
-    emit availableChanged();
+    return m_languages;
 }
 
 void Ocr::setBusy(bool busy)

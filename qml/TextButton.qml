@@ -52,9 +52,10 @@ Item {
             width: 18; height: 18
             anchors.verticalCenter: parent.verticalCenter
             Icon { anchors.centerIn: parent; visible: !root.busy; path: root.icon; size: 18; color: root.ink }
-            ExpressiveShape {
-                anchors.fill: parent
-                visible: root.busy
+            Loader {
+              anchors.fill: parent
+              active: root.busy
+              sourceComponent: ExpressiveShape {
                 color: root.ink
                 lobesA: 8; depthA: 0.1; lobesB: 4; depthB: 0.16
                 SequentialAnimation on morph {
@@ -63,6 +64,7 @@ Item {
                     NumberAnimation { to: 0; duration: 500; easing.type: Easing.InOutCubic }
                 }
                 NumberAnimation on spin { running: root.busy; loops: Animation.Infinite; from: 0; to: 360; duration: 1400 }
+              }
             }
         }
         Text {

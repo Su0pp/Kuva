@@ -30,7 +30,8 @@ public:
 
     bool available() const { return !m_exe.isEmpty(); }
     // Installed language packs (tesseract's codes: eng, fin, deu…), without "osd".
-    QStringList languages() const { return m_languages; }
+    // (Asks tesseract the first time, so not before they are needed.)
+    QStringList languages();
     bool busy() const { return m_busy; }
 
     // Looks for tesseract and its languages again.
@@ -54,6 +55,7 @@ private:
 
     QString m_exe;
     QStringList m_languages;
+    bool m_listed = false;
     bool m_busy = false;
     int m_generation = 0;
     std::shared_ptr<std::atomic<bool>> m_cancel;

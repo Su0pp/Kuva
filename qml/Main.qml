@@ -93,12 +93,12 @@ Window {
     onSaveQualityChanged: Settings.setValue("edit/quality", saveQuality)
     property bool askReplace: boolSetting("edit/askReplace", true)
     onAskReplaceChanged: Settings.setValue("edit/askReplace", askReplace)
-    readonly property bool settingsOpen: settingsPage.open
-    readonly property bool exportOpen: exportPage.open
+    readonly property bool settingsOpen: settingsPage.item !== null && settingsPage.item.open
+    readonly property bool exportOpen: exportPage.item !== null && exportPage.item.open
     // A dialog-like page is open: most shortcuts pause.
     // Pages over the window, or text being typed for markup: single-key shortcuts are off.
-    readonly property bool overlayOpen: settingsPage.open || exportPage.open || markup.typing
-    function openSettings() { menu.close(); settingsPage.show() }
+    readonly property bool overlayOpen: settingsOpen || exportOpen || markup.typing
+    function openSettings() { menu.close(); settingsPage.active = true; settingsPage.item.show() }
 
     Binding { target: ColorScheme; property: "mode"; value: win.colorMode }
     Binding { target: ColorScheme; property: "screenName"; value: win.screen ? win.screen.name : "" }
@@ -278,7 +278,7 @@ Window {
                 toast.show(qsTr("Couldn't export: %1").arg(message))
                 return
             }
-            exportPage.open = false
+            if (exportPage.item) exportPage.item.open = false
             const name = path.substring(path.lastIndexOf("/") + 1)
             toast.show(qsTr("Exported %1").arg(name), qsTr("Open"), function () {
                 if (win.editing) win.endEdit(true)
@@ -341,7 +341,8 @@ Window {
         if (!haveImage || slideshow || comparing) return
         menu.close()
         if (gridOpen) closeGrid()
-        exportPage.show()
+        exportPage.active = true
+        exportPage.item.show()
     }
 
     // ---- Slideshow ----
@@ -1078,7 +1079,7 @@ Window {
             hideCursor: win.fullscreen && !win.chromeShown
             backdrop: win.backdrop
             picking: win.picking
-            adjustBypass: win.editing && (adjustPane.comparing || win.compareHeld)
+            adjustBypass: win.editing && ((adjustPane.item !== null && adjustPane.item.comparing) || win.compareHeld)
             onActivity: { win.driver = viewer; win.poke() }
         }
 
@@ -2160,7 +2161,7 @@ Window {
                 ImageList.browse(gridPage.dupMode ? {} : gridPage.filter, path)
                 win.closeGrid()
             }
-            onExportRequested: (paths) => exportPage.showBatch(paths)
+            onExportRequested: (paths) => { exportPage.active = true; exportPage.item.showBatch(paths) }
             onCompareRequested: (a, b) => win.comparePair(a, b)
             onMessage: (text) => toast.show(text)
         }
@@ -2342,70 +2343,88 @@ Window {
         }
     }
 
-    DetailsPane {
+    // The panes and pages below are made the first time they are opened: together they are a
+    // good part of the interface, and most of the time none of them is needed.
+    Loader {
         id: pane
+        active: false
+        readonly property bool wanted: win.paneOpen
+        onWantedChanged: if (wanted) active = true
         width: Math.min(360, Math.max(300, win.width * 0.28))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         x: win.paneOpen && !win.adjustOpen && !win.marking && !win.cutting ? win.width - width : win.width
         visible: x < win.width
-        imgW: viewer.current.naturalW
-        imgH: viewer.current.naturalH
         Behavior on x { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
-        onCloseRequested: win.paneWanted = false
-        onCopied: (what) => toast.show(qsTr("Copied %1").arg(what.toLowerCase()))
+        sourceComponent: DetailsPane {
+            imgW: viewer.current.naturalW
+            imgH: viewer.current.naturalH
+            onCloseRequested: win.paneWanted = false
+            onCopied: (what) => toast.show(qsTr("Copied %1").arg(what.toLowerCase()))
+        }
     }
 
-    AdjustPane {
+    Loader {
         id: adjustPane
+        active: false
+        readonly property bool wanted: win.adjustOpen
+        onWantedChanged: if (wanted) active = true
         width: Math.min(360, Math.max(300, win.width * 0.26))
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         x: win.adjustOpen ? win.width - width : win.width
         visible: x < win.width
-        adj: viewer.edit.adj
         Behavior on x { NumberAnimation { duration: Theme.slow; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springDefault } }
-        path: win.adjustOpen ? ImageList.currentPath : ""
-        onAdjusted: (key, value) => win.setAdjust(key, value)
-        onReleased: win.endAdjustGesture()
-        onResetRequested: win.resetAdjust()
-        canPaste: win.copiedAdjust !== null
-        onAutoRequested: win.autoAdjust()
-        onCopyRequested: win.copyAdjust()
-        onPasteRequested: win.pasteAdjust()
-        onCloseRequested: win.adjustOpen = false
+        sourceComponent: AdjustPane {
+            adj: viewer.edit.adj
+            path: win.adjustOpen ? ImageList.currentPath : ""
+            onAdjusted: (key, value) => win.setAdjust(key, value)
+            onReleased: win.endAdjustGesture()
+            onResetRequested: win.resetAdjust()
+            canPaste: win.copiedAdjust !== null
+            onAutoRequested: win.autoAdjust()
+            onCopyRequested: win.copyAdjust()
+            onPasteRequested: win.pasteAdjust()
+            onCloseRequested: win.adjustOpen = false
+        }
     }
 
-    SettingsPage {
+    Loader {
         id: settingsPage
         anchors.fill: parent
-        app: win
-        onCloseRequested: { settingsPage.open = false; root.forceActiveFocus() }
+        active: false
+        sourceComponent: SettingsPage {
+            app: win
+            onCloseRequested: { settingsPage.item.open = false; root.forceActiveFocus() }
+        }
     }
 
-    ExportPage {
+    Loader {
         id: exportPage
         anchors.fill: parent
-        app: win
-        hasEdits: win.editing && win.dirty
-        transparent: win.editing && !!viewer.edit.cut
-        srcW: win.editing && win.dirty ? viewer.imgW : viewer.current.naturalW
-        srcH: win.editing && win.dirty ? viewer.imgH : viewer.current.naturalH
-        onCloseRequested: { exportPage.open = false; if (win.gridOpen) gridPage.focusGrid(); else root.forceActiveFocus() }
-        copiedAdjust: win.copiedAdjust
-        onBatchRequested: (paths, o) => { exportPage.closeRequested(); Batch.exportAll(paths, o) }
-        onExportRequested: (o) => {
-            const e = viewer.edit
-            if (o.applyEdits) {
-                o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv; o.tilt = e.tilt || 0
-                o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
-                o.adjust = e.adj || {}
-                o.marks = e.marks || []
-                o.cutout = e.cut || {}
-            } else {
-                o.rotation = 0; o.flipH = false; o.flipV = false; o.tilt = 0; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []; o.cutout = {}
+        active: false
+        sourceComponent: ExportPage {
+            app: win
+            hasEdits: win.editing && win.dirty
+            transparent: win.editing && !!viewer.edit.cut
+            srcW: win.editing && win.dirty ? viewer.imgW : viewer.current.naturalW
+            srcH: win.editing && win.dirty ? viewer.imgH : viewer.current.naturalH
+            onCloseRequested: { exportPage.item.open = false; if (win.gridOpen) gridPage.focusGrid(); else root.forceActiveFocus() }
+            copiedAdjust: win.copiedAdjust
+            onBatchRequested: (paths, o) => { exportPage.item.closeRequested(); Batch.exportAll(paths, o) }
+            onExportRequested: (o) => {
+                const e = viewer.edit
+                if (o.applyEdits) {
+                    o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv; o.tilt = e.tilt || 0
+                    o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
+                    o.adjust = e.adj || {}
+                    o.marks = e.marks || []
+                    o.cutout = e.cut || {}
+                } else {
+                    o.rotation = 0; o.flipH = false; o.flipV = false; o.tilt = 0; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []; o.cutout = {}
+                }
+                Editor.exportImage(o)
             }
-            Editor.exportImage(o)
         }
     }
 
@@ -2523,12 +2542,12 @@ Window {
     Shortcut { enabled: win.cropKeys; sequence: "Shift+Right"; onActivated: win.tiltTo(cropper.tilt + 1) }
     Shortcut { enabled: ratioMenu.open && !ratioMenu.typing; sequence: "Escape"; onActivated: ratioMenu.close() }
     Shortcut { enabled: !win.overlayOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
-    Shortcut { enabled: !win.exportOpen; sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
-    Shortcut { enabled: win.exportOpen; sequence: "Escape"; onActivated: exportPage.closeRequested() }
+    Shortcut { enabled: !win.exportOpen; sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.item.closeRequested() : win.openSettings() }
+    Shortcut { enabled: win.exportOpen; sequence: "Escape"; onActivated: exportPage.item.closeRequested() }
     Shortcut { enabled: !win.overlayOpen && !win.slideshow && !win.comparing && !win.gridOpen; sequence: "Ctrl+Shift+E"; onActivated: win.openExport() }
     Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+R"; onActivated: win.quickRotate(90) }
     Shortcut { enabled: !win.overlayOpen && !win.editing && !win.gridOpen; sequence: "Ctrl+Shift+R"; onActivated: win.quickRotate(-90) }
-    Shortcut { enabled: win.settingsOpen; sequence: "Escape"; onActivated: settingsPage.closeRequested() }
+    Shortcut { enabled: win.settingsOpen; sequence: "Escape"; onActivated: settingsPage.item.closeRequested() }
     // Compare
     Shortcut { enabled: !win.overlayOpen && !win.comparing && !win.editing && !win.gridOpen && !win.slideshow; sequence: "K"; onActivated: win.startCompare() }
     Shortcut { enabled: !win.overlayOpen && win.comparing && !menu.open; sequences: ["Escape", "K"]; onActivated: win.stopCompare() }
