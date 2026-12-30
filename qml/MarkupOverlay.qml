@@ -6,17 +6,20 @@ import Kuva
 
 // Markup over the viewer: draws the marks of the current edit (blur and pixelate are part
 // of the picture, in Viewer.qml), and while `active` turns drags into new marks. With the
-// select tool a mark can be picked, moved, resized and changed. Marks are in the rotated, uncropped image's pixels; see
-// src/markup.h for the list and src/markup.cpp for the matching code used when saving.
+// select tool a mark can be picked, moved, resized and changed. Marks are in the rotated,
+// uncropped image's pixels; see src/markup.h for the list and src/markup.cpp for the matching code used when saving.
 Item {
     id: root
     required property Item view
     property bool active: false
-    // "select", "pen", "highlighter", "arrow", "box", "text", "step", "blur" or "pixelate"
+    // "select", or the type of mark to draw
     property string tool: "pen"
     property string color: "#f7768e"
     // 0, 1 or 2: small, medium, large
     property int sizeId: 1
+    // Inside of new boxes and ellipses ("", "soft" or "solid"), and whether spotlights are round.
+    property string fill: ""
+    property bool round: false
     signal added(var mark)
     signal typingFinished()
     // The whole list with something moved, changed or removed. `begin`: a new undo step.
@@ -26,19 +29,22 @@ Item {
     readonly property var marks: view.shownMarks || []
     readonly property bool hasAnnotations: marks.some(m => !isRedaction(m))
     readonly property bool typing: editor.visible
+    function isLine(m) { return m.x1 !== undefined }
     function isRedaction(m) { return m.type === "blur" || m.type === "pixelate" }
 
     // ---- Selection ----
     property int picked: -1
     readonly property var pickedMark: tool === "select" && picked >= 0 && picked < marks.length ? marks[picked] : null
     // What colours and sizes apply to: the picked mark, or the next one drawn.
-    readonly property bool canColor: pickedMark ? !isRedaction(pickedMark) : tool !== "select" && tool !== "blur" && tool !== "pixelate"
+    readonly property bool canColor: pickedMark ? pickedMark.color !== undefined : tool !== "select" && !isRedaction({ type: tool }) && tool !== "spotlight"
+    readonly property string kind: pickedMark ? pickedMark.type : tool
+    readonly property bool canSize: canColor || kind === "spotlight"
     readonly property string pickedColor: pickedMark && pickedMark.color ? pickedMark.color : ""
     readonly property int pickedSize: {
         const m = pickedMark
         if (!m || isRedaction(m)) return -1
-        const all = sizesFor(m.type), v = m.size !== undefined ? m.size : m.width
-        for (let i = 0; i < 3; ++i) if (Math.abs(all[i] - v) < 0.51) return i
+        const all = sizesFor(m.type), v = m[sizeKey(m)]
+        for (let i = 0; i < 3; ++i) if (Math.abs(all[i] - v) < (m.dim !== undefined ? 0.01 : 0.51)) return i
         return -1
     }
     onToolChanged: { commitText(); picked = -1 }
@@ -58,9 +64,13 @@ Item {
     function recolor(c) { if (pickedMark && canColor) replace(picked, Object.assign({}, pickedMark, { color: c }), "color" + picked) }
     function resize(id) {
         const m = pickedMark
-        if (!m || !canColor) return
-        const v = sizesFor(m.type)[id]
-        replace(picked, Object.assign({}, m, m.size !== undefined ? { size: v } : { width: v }), "size" + picked)
+        if (!m || !canSize) return
+        replace(picked, Object.assign({}, m, { [sizeKey(m)]: sizesFor(m.type)[id] }), "size" + picked)
+    }
+    function sizeKey(m) { return m.size !== undefined ? "size" : m.dim !== undefined ? "dim" : "width" }
+    // Any other property of the picked mark, such as its fill.
+    function restyle(key, value) {
+        if (pickedMark && pickedMark[key] !== value) replace(picked, Object.assign({}, pickedMark, { [key]: value }), key + picked)
     }
     function remove() {
         if (!pickedMark) return
@@ -92,6 +102,7 @@ Item {
         case "highlighter": return [5 * b, 9 * b, 15 * b]
         case "text": return [10, 16, 26].map(v => Math.round(b * v))
         case "step": return [16, 24, 38].map(v => Math.round(b * v))
+        case "spotlight": return [0.45, 0.6, 0.78]  // how dark the rest gets
         default: return [b, 2 * b, 4 * b]
         }
     }
@@ -105,7 +116,7 @@ Item {
             }
             return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
         }
-        if (m.type === "arrow") return { x: Math.min(m.x1, m.x2), y: Math.min(m.y1, m.y2), w: Math.abs(m.x2 - m.x1), h: Math.abs(m.y2 - m.y1) }
+        if (isLine(m)) return { x: Math.min(m.x1, m.x2), y: Math.min(m.y1, m.y2), w: Math.abs(m.x2 - m.x1), h: Math.abs(m.y2 - m.y1) }
         if (m.type === "text") return { x: m.x, y: m.y, w: textWidth(m), h: metrics.height * m.size / 100 }
         if (m.type === "step") return { x: m.x - m.size / 2, y: m.y - m.size / 2, w: m.size, h: m.size }
         return { x: m.x, y: m.y, w: m.w, h: m.h }
@@ -125,12 +136,18 @@ Item {
                 if (toSegment(p.x, p.y, q[i], q[i + 1], q[i + 2], q[i + 3]) <= reach) return true
             return false
         }
-        if (m.type === "arrow") return toSegment(p.x, p.y, m.x1, m.y1, m.x2, m.y2) <= m.width * 1.5 + tol
+        if (isLine(m)) return toSegment(p.x, p.y, m.x1, m.y1, m.x2, m.y2) <= m.width * (m.type === "arrow" ? 1.5 : 0.5) + tol
         if (m.type === "step") return Math.hypot(p.x - m.x, p.y - m.y) <= m.size / 2 + tol
         const b = bounds(m)
-        const reach = m.type === "box" ? m.width / 2 + tol : tol / 2
+        const outlined = (m.type === "box" || m.type === "ellipse" || m.type === "spotlight") && !m.fill
+        const reach = m.width !== undefined ? m.width / 2 + tol : m.type === "spotlight" ? tol : tol / 2
+        if (m.type === "ellipse" || (m.type === "spotlight" && m.round)) {
+            const rx = Math.max(0.5, b.w / 2), ry = Math.max(0.5, b.h / 2)
+            const d = (Math.hypot((p.x - b.x - rx) / rx, (p.y - b.y - ry) / ry) - 1) * Math.min(rx, ry)
+            return d <= reach && (!outlined || loose || d >= -reach)
+        }
         if (p.x < b.x - reach || p.y < b.y - reach || p.x > b.x + b.w + reach || p.y > b.y + b.h + reach) return false
-        if (m.type !== "box" || loose) return true
+        if (!outlined || loose) return true
         return p.x < b.x + reach || p.y < b.y + reach || p.x > b.x + b.w - reach || p.y > b.y + b.h - reach
     }
     // The topmost mark at a point, or -1. What is inside an outlined box goes before the
@@ -149,7 +166,7 @@ Item {
         dy = clamp(dy, -b.y - py, fh - b.y - b.h + py)
         const n = Object.assign({}, m)
         if (m.points) n.points = m.points.map((v, i) => v + (i % 2 ? dy : dx))
-        else if (m.type === "arrow") { n.x1 += dx; n.x2 += dx; n.y1 += dy; n.y2 += dy }
+        else if (isLine(m)) { n.x1 += dx; n.x2 += dx; n.y1 += dy; n.y2 += dy }
         else { n.x += dx; n.y += dy }
         if (isRedaction(m)) { n.x = Math.round(n.x); n.y = Math.round(n.y) }
         return n
@@ -157,7 +174,7 @@ Item {
     // Handles of a mark, in image pixels.
     function handlesOf(m) {
         if (!m) return []
-        if (m.type === "arrow") return [{ id: "start", x: m.x1, y: m.y1 }, { id: "end", x: m.x2, y: m.y2 }]
+        if (isLine(m)) return [{ id: "start", x: m.x1, y: m.y1 }, { id: "end", x: m.x2, y: m.y2 }]
         const b = bounds(m), r = b.x + b.w, d = b.y + b.h, cx = b.x + b.w / 2, cy = b.y + b.h / 2
         if (m.type === "text" || m.type === "step") return [{ id: "se", x: r, y: d }]
         const corners = [{ id: "nw", x: b.x, y: b.y }, { id: "ne", x: r, y: b.y }, { id: "sw", x: b.x, y: d }, { id: "se", x: r, y: d }]
@@ -167,7 +184,7 @@ Item {
     // `m` with one handle dragged to `p`.
     function reshaped(m, id, p) {
         const n = Object.assign({}, m)
-        if (m.type === "arrow") {
+        if (isLine(m)) {
             if (id === "start") { n.x1 = p.x; n.y1 = p.y } else { n.x2 = p.x; n.y2 = p.y }
             return n
         }
@@ -321,6 +338,13 @@ Item {
                 ctx.fillStyle = light ? "#16161e" : "#ffffff"
                 glyphs(ctx, t, -metrics.advanceWidth(t) / 2, digit.tightBoundingRect.height / 2)
                 ctx.restore()
+            } else if (m.type === "line") {
+                ctx.strokeStyle = m.color
+                ctx.lineWidth = m.width
+                ctx.beginPath()
+                ctx.moveTo(m.x1, m.y1)
+                ctx.lineTo(m.x2, m.y2)
+                ctx.stroke()
             } else if (m.type === "arrow") {
                 const dx = m.x2 - m.x1, dy = m.y2 - m.y1
                 const len = Math.hypot(dx, dy)
@@ -343,12 +367,18 @@ Item {
                 ctx.lineWidth = m.width * 0.6
                 ctx.fill()
                 ctx.stroke()
-            } else if (m.type === "box") {
+            } else if (m.type === "box" || m.type === "ellipse") {
                 const x = Math.min(m.x, m.x + m.w), y = Math.min(m.y, m.y + m.h)
                 ctx.strokeStyle = m.color
                 ctx.lineWidth = m.width
                 ctx.beginPath()
-                ctx.roundedRect(x, y, Math.abs(m.w), Math.abs(m.h), m.width * 1.5, m.width * 1.5)
+                if (m.type === "ellipse") ctx.ellipse(x, y, Math.abs(m.w), Math.abs(m.h))
+                else ctx.roundedRect(x, y, Math.abs(m.w), Math.abs(m.h), m.width * 1.5, m.width * 1.5)
+                if (m.fill === "soft" || m.fill === "solid") {
+                    const c = Qt.color(m.color)
+                    ctx.fillStyle = Qt.rgba(c.r, c.g, c.b, m.fill === "soft" ? 0.3 : 1)
+                    ctx.fill()
+                }
                 ctx.stroke()
             } else if (m.type === "text") {
                 ctx.font = "bold " + m.size + "px '" + root.fontFamily + "'"
@@ -363,6 +393,25 @@ Item {
                 glyphs(ctx, m.text, m.x, by)
             }
         }
+        // Everything outside the spotlights gets darker. Painted first, so the holes cut into
+        // it take nothing else away.
+        function drawSpotlights(ctx, list) {
+            const dim = list.reduce((d, m) => Math.max(d, m.dim), 0)
+            if (dim <= 0) return
+            ctx.fillStyle = Qt.rgba(0, 0, 0, dim)
+            ctx.fillRect(-root.ox / root.zm, -root.oy / root.zm, width / root.zm, height / root.zm)
+            ctx.globalCompositeOperation = "destination-out"
+            ctx.fillStyle = "#000000"
+            for (const m of list) {
+                const x = Math.min(m.x, m.x + m.w), y = Math.min(m.y, m.y + m.h), w = Math.abs(m.w), h = Math.abs(m.h)
+                const corner = Math.min(w, h) * 0.08
+                ctx.beginPath()
+                if (m.round) ctx.ellipse(x, y, w, h)
+                else ctx.roundedRect(x, y, w, h, corner, corner)
+                ctx.fill()
+            }
+            ctx.globalCompositeOperation = "source-over"
+        }
         onPaint: {
             const ctx = getContext("2d")
             ctx.reset()
@@ -373,6 +422,7 @@ Item {
             ctx.clip()
             ctx.translate(root.ox, root.oy)
             ctx.scale(root.zm, root.zm)
+            drawSpotlights(ctx, root.marks.concat(root.draft ? [root.draft] : []).filter(m => m.type === "spotlight"))
             let step = 0
             for (let i = 0; i < root.marks.length; ++i) {
                 const m = root.marks[i]
@@ -439,12 +489,12 @@ Item {
         }
         // Unlike toImage(), not held inside the picture: for the distance moved.
         function free(e) { return { x: (e.x - root.ox) / root.zm, y: (e.y - root.oy) / root.zm } }
-        // Shift: straight lines, arrows in steps of 15°, square boxes.
+        // Shift: straight lines and arrows in steps of 15°, squares and circles.
         function straight(d, p, shift) {
             if (!shift || d.type === "blur" || d.type === "pixelate") return p
-            const ax = d.points ? d.points[0] : d.type === "arrow" ? d.x1 : d.x, ay = d.points ? d.points[1] : d.type === "arrow" ? d.y1 : d.y
+            const ax = d.points ? d.points[0] : root.isLine(d) ? d.x1 : d.x, ay = d.points ? d.points[1] : root.isLine(d) ? d.y1 : d.y
             const dx = p.x - ax, dy = p.y - ay
-            if (d.type === "box") {
+            if (d.w !== undefined) {
                 const s = Math.min(Math.max(Math.abs(dx), Math.abs(dy)), dx < 0 ? ax : root.fw - ax, dy < 0 ? ay : root.fh - ay)
                 return { x: ax + (dx < 0 ? -s : s), y: ay + (dy < 0 ? -s : s) }
             }
@@ -483,10 +533,12 @@ Item {
             const width = root.sizesFor(root.tool)[root.sizeId]
             if (root.tool === "pen" || root.tool === "highlighter")
                 root.draft = { type: root.tool, color: root.color, width: width, points: [p.x, p.y] }
-            else if (root.tool === "arrow")
-                root.draft = { type: "arrow", color: root.color, width: width, x1: p.x, y1: p.y, x2: p.x, y2: p.y }
-            else if (root.tool === "box")
-                root.draft = { type: "box", color: root.color, width: width, x: p.x, y: p.y, w: 0, h: 0 }
+            else if (root.tool === "arrow" || root.tool === "line")
+                root.draft = { type: root.tool, color: root.color, width: width, x1: p.x, y1: p.y, x2: p.x, y2: p.y }
+            else if (root.tool === "box" || root.tool === "ellipse")
+                root.draft = { type: root.tool, color: root.color, width: width, fill: root.fill, x: p.x, y: p.y, w: 0, h: 0 }
+            else if (root.tool === "spotlight")
+                root.draft = { type: "spotlight", dim: width, round: root.round, x: p.x, y: p.y, w: 0, h: 0 }
             else if (root.tool === "step")
                 root.draft = { type: "step", color: root.color, size: width, x: p.x, y: p.y }
             else
@@ -516,7 +568,7 @@ Item {
                 if (Math.hypot(e.x - lastX, e.y - lastY) < 1.5) return
                 if (shift) d.points = [d.points[0], d.points[1], p.x, p.y]
                 else d.points.push(p.x, p.y)
-            } else if (d.type === "arrow") {
+            } else if (root.isLine(d)) {
                 d.x2 = p.x; d.y2 = p.y
             } else if (d.type === "step") {
                 d.x = p.x; d.y = p.y
@@ -533,7 +585,7 @@ Item {
             if (!d) return
             const minSide = 4 / root.zm
             let ok = true
-            if (d.type === "arrow")
+            if (root.isLine(d))
                 ok = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) >= 2 * minSide
             else if (d.type === "highlighter")
                 ok = d.points.length > 2
@@ -541,7 +593,7 @@ Item {
                 // Rects are stored with a positive size, in whole pixels for blur and pixelate.
                 const x = Math.min(d.x, d.x + d.w), y = Math.min(d.y, d.y + d.h)
                 d.x = x; d.y = y; d.w = Math.abs(d.w); d.h = Math.abs(d.h)
-                if (d.type !== "box") {
+                if (root.isRedaction(d)) {
                     d.x = Math.floor(d.x); d.y = Math.floor(d.y)
                     d.w = Math.ceil(d.w); d.h = Math.ceil(d.h)
                 }
@@ -565,7 +617,7 @@ Item {
         Rectangle {
             // Lines have a width of their own around their points.
             readonly property real pad: root.pickedMark && root.pickedMark.points ? root.pickedMark.width / 2 * root.zm + 2 : 0
-            visible: root.pickedMark !== null && root.pickedMark.type !== "arrow"
+            visible: root.pickedMark !== null && !root.isLine(root.pickedMark)
             x: root.ox + parent.b.x * root.zm - pad
             y: root.oy + parent.b.y * root.zm - pad
             width: parent.b.w * root.zm + 2 * pad

@@ -74,8 +74,11 @@ Item {
     // While cropping the whole image is shown, with room around it for the handles.
     property bool cropping: false
     readonly property real inset: cropping ? 88 : 0
-    // Two rows of controls sit under the frame.
-    readonly property real insetBelow: cropping ? 148 : 0
+    // Two rows of controls sit under the picture while cropping, and while marking it up.
+    property bool barsBelow: false
+    readonly property real insetBelow: cropping ? 148 : barsBelow ? 140 : 0
+    property real roomBelow: insetBelow
+    Behavior on roomBelow { NumberAnimation { duration: Theme.medium; easing.type: Easing.OutCubic } }
     // The tilt being tried out while cropping, and the marks where it puts them.
     property real cropTilt: 0
     readonly property var shownMarks: cropping && edit.marks && cropTilt !== (edit.tilt || 0)
@@ -131,9 +134,9 @@ Item {
     readonly property real contentH: imgH * zoom
     readonly property real contentX: contentW <= width ? (width - contentW) / 2
                                                        : clamp(px - ax * zoom, width - contentW, 0)
-    readonly property real contentY: contentH <= height ? (height + inset - insetBelow - contentH) / 2
-                                                        : clamp(py - ay * zoom, height - contentH, 0)
-    readonly property bool pannable: contentW > width + 0.5 || contentH > height + 0.5
+    readonly property real contentY: contentH <= height - inset - roomBelow ? (height + inset - roomBelow - contentH) / 2
+                                                        : clamp(py - ay * zoom, height - roomBelow - contentH, inset)
+    readonly property bool pannable: contentW > width + 0.5 || contentH > height - inset - insetBelow + 0.5
 
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)) }
     function modeZoom() { return mode === "fill" ? fillZoom : fitZoom }

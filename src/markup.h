@@ -10,8 +10,10 @@
 // Markup made in edit mode, as a list of maps in the rotated (uncropped) image's pixels:
 //   pen      color, width, points [x0, y0, x1, y1, …]
 //   highlighter   the same, drawn see-through with flat ends
-//   arrow    color, width, x1, y1, x2, y2
-//   box      color, width, x, y, w, h
+//   line / arrow   color, width, x1, y1, x2, y2
+//   box / ellipse  color, width, x, y, w, h, fill ("soft", "solid" or "" for an outline)
+//   spotlight      x, y, w, h, round (an ellipse), dim (0 to 1): everything outside every
+//                  spotlight is darkened by the strongest `dim`, under all other marks
 //   text     color, size, x, y (top left), text
 //   step     color, size (diameter), x, y (centre); numbered 1, 2, 3… in list order
 //   blur / pixelate   x, y, w, h, block (pixels per block)

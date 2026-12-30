@@ -87,11 +87,13 @@
   warmth and sharpness, previewed live on the GPU as you drag. Auto picks a starting point,
   and adjustments can be copied from one image to another, or applied to many at once when
   exporting. Hold the compare button or `\` to see the original.
-- Markup (M): pen, highlighter, arrow, box, text and numbered steps in nine Tokyo Night
-  colours and three sizes, plus blur and pixelate for hiding faces, names or numbers. Every
-  mark can be changed afterwards: select it (V, or right-click) to move, resize, recolour,
-  duplicate or delete it, and double-click text to retype it. Steps renumber themselves.
-  Hold Shift for straight lines and square boxes. Markup scales with the picture, follows
+- Markup (M): pen, highlighter, line, arrow, box, ellipse, text and numbered steps, in nine
+  Tokyo Night colours or any other, and three sizes. Boxes and ellipses can be outlined, tinted
+  or filled. A spotlight darkens everything around it, and blur and pixelate hide faces, names
+  or numbers.
+- Every mark can be changed afterwards: select it (V, or right-click) to move, resize, recolour,
+  duplicate or delete it, and double-click text to retype it. Steps renumber themselves. Hold
+  Shift for straight lines, squares and circles. Markup scales with the picture, follows
   rotations and flips, and keeps its colours when you adjust the photo.
 - Save a copy, or replace the original (asks first by default; written safely through a
   temporary file).
@@ -266,7 +268,9 @@ In markup:
 | --- | --- |
 | V | Select and change marks |
 | 1 – 8 | Pen, highlighter, arrow, box, text, steps, blur, pixelate |
-| Shift while drawing | Straight line / square box |
+| L / O / S | Line, ellipse, spotlight |
+| X | Outline, tinted or filled; for a spotlight, rectangle or ellipse |
+| Shift while drawing | Straight line / square / circle |
 | Arrows (+ Shift) | Nudge the selected mark (further) |
 | Ctrl+D | Duplicate the selected mark |
 | Delete | Delete the selected mark |

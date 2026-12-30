@@ -74,6 +74,37 @@ bool hasAnnotations(const QVariantList &marks)
     return false;
 }
 
+// Darkens everything outside the spotlights. On a layer of its own, so ones that overlap
+// simply join, as on the preview's canvas.
+static void spotlights(QPainter &p, const QSize &size, const QVariantList &marks, const QPointF &offset)
+{
+    double dim = 0;
+    for (const QVariant &v : marks)
+        if (str(v.toMap(), "type") == QLatin1String("spotlight"))
+            dim = std::max(dim, num(v.toMap(), "dim"));
+    if (dim <= 0)
+        return;
+    QImage shade(size, QImage::Format_ARGB32_Premultiplied);
+    shade.fill(QColor::fromRgbF(0, 0, 0, float(std::min(dim, 1.0))));
+    QPainter s(&shade);
+    s.setRenderHint(QPainter::Antialiasing);
+    s.translate(-offset);
+    s.setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    s.setPen(Qt::NoPen);
+    s.setBrush(Qt::black);
+    for (const QVariant &v : marks) {
+        const QVariantMap m = v.toMap();
+        if (str(m, "type") != QLatin1String("spotlight"))
+            continue;
+        const QRectF r(num(m, "x"), num(m, "y"), num(m, "w"), num(m, "h"));
+        const double corner = std::min(r.width(), r.height()) * 0.08;
+        if (m.value(QStringLiteral("round")).toBool()) s.drawEllipse(r);
+        else s.drawRoundedRect(r, corner, corner);
+    }
+    s.end();
+    p.drawImage(offset, shade);
+}
+
 void redact(QImage &img, const QVariantList &marks)
 {
     for (const QVariant &v : marks) {
@@ -118,6 +149,7 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
     p.setRenderHint(QPainter::Antialiasing);
     p.setRenderHint(QPainter::TextAntialiasing);
     p.translate(-offset);
+    spotlights(p, img.size(), marks, offset);
 
     int step = 0;
     for (const QVariant &v : marks) {
@@ -167,6 +199,9 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
             p.setBrush(light ? dark : QColor(Qt::white));
             p.drawPath(digits);
             p.restore();
+        } else if (type == QLatin1String("line")) {
+            p.setPen(pen);
+            p.drawLine(QPointF(num(m, "x1"), num(m, "y1")), QPointF(num(m, "x2"), num(m, "y2")));
         } else if (type == QLatin1String("arrow")) {
             const QPointF a(num(m, "x1"), num(m, "y1")), b(num(m, "x2"), num(m, "y2"));
             const QPointF d = b - a;
@@ -186,11 +221,24 @@ void annotate(QImage &img, const QVariantList &marks, const QPointF &offset)
             p.setPen(QPen(color, w * 0.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
             p.setBrush(color);
             p.drawPath(tri);
-        } else if (type == QLatin1String("box")) {
+        } else if (type == QLatin1String("box") || type == QLatin1String("ellipse")) {
+            const QString fill = str(m, "fill");
+            QColor inside = color;
+            if (fill == QLatin1String("soft")) inside.setAlphaF(0.3f);
+            const bool filled = fill == QLatin1String("soft") || fill == QLatin1String("solid");
+            const QRectF r = QRectF(num(m, "x"), num(m, "y"), num(m, "w"), num(m, "h")).normalized();
+            auto draw = [&] {
+                if (type == QLatin1String("ellipse")) p.drawEllipse(r);
+                else p.drawRoundedRect(r, w * 1.5, w * 1.5);
+            };
+            if (filled) {
+                p.setPen(Qt::NoPen);
+                p.setBrush(inside);
+                draw();
+            }
             p.setPen(pen);
             p.setBrush(Qt::NoBrush);
-            const QRectF r = QRectF(num(m, "x"), num(m, "y"), num(m, "w"), num(m, "h")).normalized();
-            p.drawRoundedRect(r, w * 1.5, w * 1.5);
+            draw();
         } else if (type == QLatin1String("text")) {
             const QString text = str(m, "text");
             if (text.isEmpty())

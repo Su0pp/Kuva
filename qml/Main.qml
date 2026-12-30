@@ -603,7 +603,7 @@ Window {
                 n.points = []
                 for (let i = 0; i < m.points.length; i += 2)
                     n.points.push(...f(m.points[i], m.points[i + 1]))
-            } else if (m.type === "arrow") {
+            } else if (m.x1 !== undefined) {
                 [n.x1, n.y1] = f(m.x1, m.y1)
                 ;[n.x2, n.y2] = f(m.x2, m.y2)
             } else if (m.type === "text" || m.type === "step") {
@@ -733,18 +733,30 @@ Window {
     property int markSize: Number(Settings.value("markup/size", 1))
     onMarkToolChanged: if (markTool !== "select") Settings.setValue("markup/tool", markTool)
     onMarkColorChanged: Settings.setValue("markup/color", markColor)
+    property string markFill: String(Settings.value("markup/fill", ""))
+    onMarkFillChanged: Settings.setValue("markup/fill", markFill)
+    property bool markRound: String(Settings.value("markup/round", false)) === "true"
+    onMarkRoundChanged: Settings.setValue("markup/round", markRound)
+    // The colour of the last swatch, chosen freely.
+    property string ownColor: String(Settings.value("markup/ownColor", "#41a6b5"))
+    onOwnColorChanged: Settings.setValue("markup/ownColor", ownColor)
     onMarkSizeChanged: Settings.setValue("markup/size", markSize)
     function startMarkup() {
         if (!editing || viewer.cropping)
             return
         adjustOpen = false
+        viewer.barsBelow = true
+        if (viewer.mode === "fit") viewer.setMode("fit", true)
         // With marks there already, chances are one of them needs a change.
         if (markTool === "select" && !viewer.edit.marks) markTool = "pen"
         marking = true
     }
     function endMarkup() {
         markup.commitText()
+        colourMenu.close()
         marking = false
+        viewer.barsBelow = false
+        if (viewer.mode === "fit") viewer.setMode("fit", true)
     }
     function addMark(m) {
         remember()
@@ -762,6 +774,13 @@ Window {
     // Colours and sizes go to the picked mark, or else to the next one.
     function chooseMarkColor(c) { if (markup.pickedMark) markup.recolor(c); else markColor = c }
     function chooseMarkSize(i) { if (markup.pickedMark) markup.resize(i); else markSize = i }
+    function chooseMarkFill(f) { if (markup.pickedMark) markup.restyle("fill", f); else markFill = f }
+    function chooseMarkRound(r) { if (markup.pickedMark) markup.restyle("round", r); else markRound = r }
+    function nextMarkFill() {
+        const all = ["", "soft", "solid"], now = markup.pickedMark ? markup.pickedMark.fill || "" : markFill
+        if (markup.kind === "box" || markup.kind === "ellipse") chooseMarkFill(all[(all.indexOf(now) + 1) % 3])
+        else if (markup.kind === "spotlight") chooseMarkRound(!(markup.pickedMark ? markup.pickedMark.round : markRound))
+    }
     readonly property var markColors: ["#f7768e", "#ff9e64", "#e0af68", "#9ece6a", "#7dcfff", "#7aa2f7", "#bb9af7", "#ffffff", "#1a1b26"]
 
     function startCrop() {
@@ -1113,6 +1132,8 @@ Window {
             tool: win.markTool
             color: win.markColor
             sizeId: win.markSize
+            fill: win.markFill
+            round: win.markRound
             onAdded: (m) => win.addMark(m)
             onChanged: (marks, begin) => win.setMarks(marks, begin)
             onToolRequested: (tool) => win.markTool = tool
@@ -1557,10 +1578,13 @@ Window {
                     model: [{ id: "select", icon: Icons.select_tool, tip: qsTr("Select and change marks (V, or right-click one)") },
                             { id: "pen", icon: Icons.markup, tip: qsTr("Pen (1)") },
                             { id: "highlighter", icon: Icons.highlighter_tool, tip: qsTr("Highlighter (2)") },
+                            { id: "line", icon: Icons.line_tool, tip: qsTr("Line (L)") },
                             { id: "arrow", icon: Icons.arrow_tool, tip: qsTr("Arrow (3)") },
                             { id: "box", icon: Icons.box_tool, tip: qsTr("Box (4)") },
+                            { id: "ellipse", icon: Icons.ellipse_tool, tip: qsTr("Ellipse (O)") },
                             { id: "text", icon: Icons.text_tool, tip: qsTr("Text (5)") },
                             { id: "step", icon: Icons.step_tool, tip: qsTr("Numbered steps (6)") },
+                            { id: "spotlight", icon: Icons.spotlight_tool, tip: qsTr("Spotlight: darkens the rest (S)") },
                             { id: "blur", icon: Icons.blur_tool, tip: qsTr("Blur (7)") },
                             { id: "pixelate", icon: Icons.pixelate_tool, tip: qsTr("Pixelate (8)") }]
                     delegate: IconButton {
@@ -1569,82 +1593,6 @@ Window {
                         tip: modelData.tip
                         checked: win.markTool === modelData.id
                         onClicked: win.markTool = modelData.id
-                    }
-                }
-                Item { width: 6; height: 1 }
-                Divider {}
-                Item { width: 8; height: 1 }
-                // Colours and sizes (blur and pixelate have neither)
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter
-                    spacing: 4
-                    opacity: markup.canColor ? 1 : 0.35
-                    enabled: markup.canColor
-                    Behavior on opacity { NumberAnimation { duration: Theme.fast } }
-                    Repeater {
-                        model: win.markColors
-                        delegate: Item {
-                            id: swatch
-                            required property string modelData
-                            readonly property bool chosen: (markup.pickedMark ? markup.pickedColor : win.markColor) === modelData
-                            width: 28; height: 28
-                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: swatch.chosen ? 28 : 0; height: width
-                                radius: width / 2
-                                color: "transparent"
-                                border.color: Theme.text
-                                border.width: 2
-                                Behavior on width { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
-                            }
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: swatchMouse.pressed ? 14 : swatch.chosen ? 18 : 20; height: width
-                                radius: swatch.chosen ? 6 : width / 2
-                                color: swatch.modelData
-                                border.color: Theme.outline
-                                border.width: swatch.modelData === "#1a1b26" ? 1 : 0
-                                Behavior on width { NumberAnimation { duration: Theme.fast } }
-                                Behavior on radius { NumberAnimation { duration: Theme.medium } }
-                            }
-                            MouseArea {
-                                id: swatchMouse
-                                anchors.fill: parent
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: win.chooseMarkColor(swatch.modelData)
-                            }
-                        }
-                    }
-                    Item { width: 8; height: 1 }
-                    Repeater {
-                        model: 3
-                        delegate: Item {
-                            id: sizeButton
-                            required property int index
-                            readonly property bool chosen: (markup.pickedMark ? markup.pickedSize : win.markSize) === index
-                            width: 30; height: 36
-                            anchors.verticalCenter: parent ? parent.verticalCenter : undefined
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: sizeButton.chosen ? 12 : 15
-                                color: sizeButton.chosen ? Theme.secondaryContainer : sizeMouse.containsMouse ? Theme.surfaceHighest : "transparent"
-                                Behavior on radius { NumberAnimation { duration: Theme.medium } }
-                            }
-                            Rectangle {
-                                anchors.centerIn: parent
-                                width: [5, 9, 14][sizeButton.index]; height: width
-                                radius: width / 2
-                                color: sizeButton.chosen ? Theme.secondaryContainerText : Theme.textDim
-                            }
-                            MouseArea {
-                                id: sizeMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: win.chooseMarkSize(sizeButton.index)
-                            }
-                        }
                     }
                 }
                 Item { width: 6; height: 1 }
@@ -1691,6 +1639,173 @@ Window {
                 TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Apply"); onClicked: win.applyCrop() }
                 Item { width: 2; height: 1 }
             }
+        }
+
+        // Colours, sizes and fills, above the markup tools
+        Pill {
+            id: markBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: editBar.y - height - 10
+            opacity: win.marking ? 1 : 0
+            visible: opacity > 0
+            spacing: 2
+            scale: Math.min(1, (parent.width - 24) / Math.max(1, width))
+            transformOrigin: Item.Bottom
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+            Item { width: 6; height: 1 }
+            // Colours and sizes (blur and pixelate have neither, a spotlight only its darkness)
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                opacity: markup.canColor ? 1 : 0.35
+                enabled: markup.canColor
+                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+                Repeater {
+                    model: win.markColors.concat([win.ownColor])
+                    delegate: Item {
+                        id: swatch
+                        required property string modelData
+                        required property int index
+                        readonly property bool own: index === win.markColors.length
+                        readonly property string now: markup.pickedMark ? markup.pickedColor : win.markColor
+                        readonly property bool chosen: now === modelData && (!own || win.markColors.indexOf(now) < 0)
+                        width: 28; height: 28
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: swatch.chosen ? 28 : 0; height: width
+                            radius: width / 2
+                            color: "transparent"
+                            border.color: Theme.text
+                            border.width: 2
+                            Behavior on width { NumberAnimation { duration: Theme.medium; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.springFast } }
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: swatchMouse.pressed ? 14 : swatch.chosen ? 18 : 20; height: width
+                            radius: swatch.chosen ? 6 : width / 2
+                            color: swatch.modelData
+                            border.color: Theme.outline
+                            border.width: swatch.modelData === "#1a1b26" ? 1 : 0
+                            Behavior on width { NumberAnimation { duration: Theme.fast } }
+                            Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                        }
+                        Icon {
+                            visible: swatch.own
+                            anchors.centerIn: parent
+                            path: Icons.palette_outline
+                            size: 12
+                            color: Qt.color(swatch.modelData).hslLightness > 0.5 ? "#16161e" : "#ffffff"
+                        }
+                        MouseArea {
+                            id: swatchMouse
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                win.chooseMarkColor(swatch.modelData)
+                                if (!swatch.own) return
+                                const p = mapToItem(root, width / 2, -14)
+                                colourMenu.show(Qt.point(p.x, p.y), swatch.modelData)
+                            }
+                        }
+                    }
+                }
+            }
+            Item { width: 6; height: 1 }
+            Divider {}
+            Item { width: 6; height: 1 }
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                opacity: markup.canSize ? 1 : 0.35
+                enabled: markup.canSize
+                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+                Repeater {
+                    model: 3
+                    delegate: Item {
+                        id: sizeButton
+                        required property int index
+                        readonly property bool chosen: (markup.pickedMark ? markup.pickedSize : win.markSize) === index
+                        width: 30; height: 36
+                        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: sizeButton.chosen ? 12 : 15
+                            color: sizeButton.chosen ? Theme.secondaryContainer : sizeMouse.containsMouse ? Theme.surfaceHighest : "transparent"
+                            Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: [5, 9, 14][sizeButton.index]; height: width
+                            radius: width / 2
+                            color: sizeButton.chosen ? Theme.secondaryContainerText : Theme.textDim
+                        }
+                        MouseArea {
+                            id: sizeMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: win.chooseMarkSize(sizeButton.index)
+                        }
+                    }
+                }
+            }
+            Item { width: 6; height: 1 }
+            Divider {}
+            Item { width: 6; height: 1 }
+            // Outline, tinted or filled; for a spotlight its shape instead.
+            Row {
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 4
+                readonly property bool shapes: markup.kind === "spotlight"
+                readonly property bool fills: markup.kind === "box" || markup.kind === "ellipse"
+                id: fillRow
+                opacity: fills || shapes ? 1 : 0.35
+                enabled: fills || shapes
+                Behavior on opacity { NumberAnimation { duration: Theme.fast } }
+                Repeater {
+                    model: 3
+                    delegate: Item {
+                        id: fillButton
+                        required property int index
+                        readonly property string fill: ["", "soft", "solid"][index]
+                        readonly property bool chosen: fillRow.shapes ? (markup.pickedMark ? markup.pickedMark.round === true : win.markRound) === (index === 1)
+                                                                      : (markup.pickedMark ? markup.pickedMark.fill || "" : win.markFill) === fill
+                        readonly property color ink: chosen ? Theme.secondaryContainerText : Theme.textDim
+                        width: 34; height: 36
+                        opacity: fillRow.shapes && index === 2 ? 0 : 1
+                        enabled: opacity > 0
+                        Rectangle {
+                            anchors.fill: parent
+                            radius: fillButton.chosen ? 12 : 17
+                            color: fillButton.chosen ? Theme.secondaryContainer : fillMouse.containsMouse ? Theme.surfaceHighest : "transparent"
+                            Behavior on radius { NumberAnimation { duration: Theme.medium } }
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 18; height: 14
+                            radius: markup.kind === "ellipse" || (fillRow.shapes && fillButton.index === 1) ? 7 : 4
+                            color: fillRow.shapes || fillButton.index === 0 ? "transparent"
+                                 : Qt.rgba(fillButton.ink.r, fillButton.ink.g, fillButton.ink.b, fillButton.index === 1 ? 0.35 : 1)
+                            border.color: fillButton.ink
+                            border.width: 2
+                        }
+                        MouseArea {
+                            id: fillMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: fillRow.shapes ? win.chooseMarkRound(fillButton.index === 1) : win.chooseMarkFill(fillButton.fill)
+                        }
+                        Tooltip {
+                            text: fillRow.shapes ? [qsTr("Rectangle (X)"), qsTr("Ellipse (X)"), ""][fillButton.index]
+                                                 : [qsTr("Outline (X)"), qsTr("Tinted (X)"), qsTr("Filled (X)")][fillButton.index]
+                            shown: fillMouse.containsMouse && !fillMouse.pressed
+                        }
+                    }
+                }
+            }
+            Item { width: 6; height: 1 }
         }
 
         // Straightening and the exact size, above the crop controls
@@ -2023,6 +2138,14 @@ Window {
             onClosed: root.forceActiveFocus()
         }
 
+        ColourMenu {
+            id: colourMenu
+            anchors.fill: parent
+            recent: win.pickedColours
+            onPicked: (c) => { win.ownColor = c; win.chooseMarkColor(c) }
+            onClosed: root.forceActiveFocus()
+        }
+
         MoreMenu {
             id: menu
             anchors.fill: parent
@@ -2152,7 +2275,7 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "A"; onActivated: win.toggleAdjust() }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "M"; onActivated: win.startMarkup() }
     // Markup mode
-    readonly property bool markKeys: win.marking && !win.overlayOpen
+    readonly property bool markKeys: win.marking && !win.overlayOpen && !colourMenu.open
     Shortcut { enabled: win.markKeys; sequence: "V"; onActivated: win.markTool = "select" }
     Shortcut { enabled: win.markKeys; sequence: "1"; onActivated: win.markTool = "pen" }
     Shortcut { enabled: win.markKeys; sequence: "2"; onActivated: win.markTool = "highlighter" }
@@ -2162,6 +2285,11 @@ Window {
     Shortcut { enabled: win.markKeys; sequence: "6"; onActivated: win.markTool = "step" }
     Shortcut { enabled: win.markKeys; sequence: "7"; onActivated: win.markTool = "blur" }
     Shortcut { enabled: win.markKeys; sequence: "8"; onActivated: win.markTool = "pixelate" }
+    Shortcut { enabled: win.markKeys; sequence: "L"; onActivated: win.markTool = "line" }
+    Shortcut { enabled: win.markKeys; sequence: "O"; onActivated: win.markTool = "ellipse" }
+    Shortcut { enabled: win.markKeys; sequence: "S"; onActivated: win.markTool = "spotlight" }
+    Shortcut { enabled: win.markKeys; sequence: "X"; onActivated: win.nextMarkFill() }
+    Shortcut { enabled: colourMenu.open && !colourMenu.typing; sequences: ["Escape", "Return", "Enter"]; onActivated: colourMenu.close() }
     Shortcut { enabled: win.markKeys; sequence: "Ctrl+Z"; onActivated: win.undo() }
     Shortcut { enabled: win.markKeys; sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; onActivated: win.redo() }
     Shortcut { enabled: win.markKeys; sequence: "Escape"; onActivated: markup.pickedMark ? markup.deselect() : win.endMarkup() }
