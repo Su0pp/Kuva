@@ -57,13 +57,14 @@ Item {
 
     // Edits shown on the current image (not saved): rotation in degrees clockwise (any
     // multiple of 90, so animations turn the way you pressed), flips in screen axes, and a
-    // crop rect in the rotated+flipped image's pixels (null for none).
+    // crop rect in the rotated+flipped image's pixels (null for none). `tilt` straightens: degrees
+    // clockwise about the middle, in a frame that keeps its size; the crop hides the corners.
     readonly property var edit: current.edit
     function setEdit(e) { current.edit = e }
     // `adj` holds colour adjustments (exposure, brightness, contrast, saturation, warmth,
     // each -100..100), or null for none.
     // `marks` is the markup (see src/markup.h), or null for none.
-    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, crop: null, adj: null, marks: null })
+    readonly property var noEdit: ({ rot: 0, fh: false, fv: false, tilt: 0, crop: null, adj: null, marks: null })
     // The crop applied on screen right now (none while cropping).
     readonly property var shownCrop: current.crop
     // Shows the picture without its colour adjustments (hold to compare).
@@ -73,6 +74,38 @@ Item {
     // While cropping the whole image is shown, with room around it for the handles.
     property bool cropping: false
     readonly property real inset: cropping ? 88 : 0
+    // Two rows of controls sit under the frame.
+    readonly property real insetBelow: cropping ? 148 : 0
+    // The tilt being tried out while cropping, and the marks where it puts them.
+    property real cropTilt: 0
+    readonly property var shownMarks: cropping && edit.marks && cropTilt !== (edit.tilt || 0)
+                                      ? turnMarks(edit.marks, cropTilt - (edit.tilt || 0)) : edit.marks
+
+    // Marks turned about the middle of the picture. Boxes and text stay upright and only move.
+    function turnMarks(marks, degrees) {
+        if (!marks || degrees === 0) return marks
+        const c = Math.cos(degrees * Math.PI / 180), s = Math.sin(degrees * Math.PI / 180)
+        const mx = fullW / 2, my = fullH / 2
+        const f = (x, y) => [mx + (x - mx) * c - (y - my) * s, my + (x - mx) * s + (y - my) * c]
+        return marks.map(m => {
+            const n = Object.assign({}, m)
+            if (m.points) {
+                n.points = []
+                for (let i = 0; i < m.points.length; i += 2) n.points.push(...f(m.points[i], m.points[i + 1]))
+            } else if (m.x1 !== undefined) {
+                [n.x1, n.y1] = f(m.x1, m.y1)
+                ;[n.x2, n.y2] = f(m.x2, m.y2)
+            } else if (m.w !== undefined) {
+                const p = f(m.x + m.w / 2, m.y + m.h / 2)
+                const whole = m.type === "blur" || m.type === "pixelate"
+                n.x = whole ? Math.round(p[0] - m.w / 2) : p[0] - m.w / 2
+                n.y = whole ? Math.round(p[1] - m.h / 2) : p[1] - m.h / 2
+            } else {
+                [n.x, n.y] = f(m.x, m.y)
+            }
+            return n
+        })
+    }
 
     // Size of the image as shown: after rotation, and after the crop unless cropping.
     readonly property real imgW: current.dispW
@@ -89,7 +122,7 @@ Item {
     readonly property bool loading: pendingLayer !== null
 
     // Fit never enlarges photos, but vector images are scaled up to fill the view.
-    readonly property real fitZoom: imgW > 0 ? Math.min(current.vector || enlargeSmall ? 1e6 : 1, (width - 2 * inset) / imgW, (height - 2 * inset) / imgH) : 1
+    readonly property real fitZoom: imgW > 0 ? Math.min(current.vector || enlargeSmall ? 1e6 : 1, (width - 2 * inset) / imgW, (height - inset - insetBelow) / imgH) : 1
     readonly property real fillZoom: imgW > 0 ? Math.max(width / imgW, height / imgH) : 1
     readonly property real minZoom: Math.min(fitZoom, 0.1)
     readonly property real maxZoom: current.vector ? 400 : 40
@@ -98,7 +131,7 @@ Item {
     readonly property real contentH: imgH * zoom
     readonly property real contentX: contentW <= width ? (width - contentW) / 2
                                                        : clamp(px - ax * zoom, width - contentW, 0)
-    readonly property real contentY: contentH <= height ? (height - contentH) / 2
+    readonly property real contentY: contentH <= height ? (height + inset - insetBelow - contentH) / 2
                                                         : clamp(py - ay * zoom, height - contentH, 0)
     readonly property bool pannable: contentW > width + 0.5 || contentH > height + 0.5
 
@@ -376,8 +409,9 @@ Item {
 
         property var edit: view.noEdit
         property bool animateEdits: false
-        readonly property var redactions: (edit.marks || []).filter(m => m.type === "blur" || m.type === "pixelate")
+        readonly property var redactions: ((isFront ? view.shownMarks : edit.marks) || []).filter(m => m.type === "blur" || m.type === "pixelate")
         readonly property int rot: ((edit.rot % 360) + 360) % 360
+        readonly property real tilt: isFront && view.cropping ? view.cropTilt : edit.tilt || 0
         readonly property bool turned: rot % 180 !== 0
         readonly property real fullW: turned ? naturalH : naturalW
         readonly property real fullH: turned ? naturalW : naturalH
@@ -509,6 +543,10 @@ Item {
             readonly property real k: layer.k
             readonly property var redactions: layer.redactions
             Item {
+              anchors.fill: parent
+              rotation: layer.tilt
+              Behavior on rotation { enabled: layer.animateEdits && !view.cropping; NumberAnimation { duration: Theme.slow; easing.type: Easing.OutCubic } }
+            Item {
                 id: pix
                 anchors.centerIn: parent
                 width: layer.naturalW * layer.k
@@ -565,7 +603,8 @@ Item {
                     asynchronous: true
                     autoTransform: true
                     cache: true
-                    smooth: view.zoom < 3
+                    smooth: view.zoom < 3 || layer.tilt !== 0
+                    antialiasing: layer.tilt !== 0
                     // Fixed per image (info is set before the source): changing it reloads.
                     // Off for huge images: the scaled-down base never needs it.
                     mipmap: !layer.oversized
@@ -705,6 +744,7 @@ Item {
                     smooth: view.zoom < 3
                 }
               }
+            }
             }
           }
             Repeater {

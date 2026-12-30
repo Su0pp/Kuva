@@ -425,7 +425,7 @@ Window {
     readonly property bool canEdit: viewer.hasImage && !ImageList.currentAnimated && ImageList.currentInfo.vector !== true
     readonly property bool dirty: {
         const e = viewer.edit
-        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || e.crop !== null || !!e.adj || (!!e.marks && e.marks.length > 0)
+        return ((e.rot % 360) + 360) % 360 !== 0 || e.fh || e.fv || !!e.tilt || e.crop !== null || !!e.adj || (!!e.marks && e.marks.length > 0)
     }
     // The current edit with some fields changed.
     function editWith(changes) { return Object.assign({}, viewer.edit, changes) }
@@ -590,7 +590,7 @@ Window {
             c = horizontal ? { x: viewer.fullW - c.x - c.width, y: c.y, width: c.width, height: c.height }
                            : { x: c.x, y: viewer.fullH - c.y - c.height, width: c.width, height: c.height }
         const W = viewer.fullW, H = viewer.fullH
-        pushEdit(editWith({ fh: fh, fv: fv, crop: c,
+        pushEdit(editWith({ fh: fh, fv: fv, tilt: -(e.tilt || 0), crop: c,
                             marks: mapMarks(e.marks, horizontal ? (x, y) => [W - x, y] : (x, y) => [x, H - y]) }))
     }
     // Moves markup along with a rotation or flip; `f` maps a point to its new place.
@@ -767,21 +767,32 @@ Window {
     function startCrop() {
         if (!editing || viewer.cropping)
             return
+        viewer.cropTilt = viewer.edit.tilt || 0
         viewer.cropping = true
         adjustOpen = false
         if (marking) endMarkup()
         cropPortrait = viewer.fullH > viewer.fullW
         cropAspectId = 0
         cropper.aspect = 0
-        cropper.reset(viewer.edit.crop)
+        cropRatio = null
+        cropper.reset(viewer.edit.crop, viewer.edit.tilt)
         viewer.setMode("fit", true)
     }
     function setCropAspect(id) {
         cropAspectId = id
-        let a = [0, viewer.fullW / viewer.fullH, 1, 4 / 3, 3 / 2, 16 / 9][id]
+        let a = [0, viewer.fullW / viewer.fullH, 1, 4 / 3, 3 / 2, 16 / 9, cropRatio ? cropRatio.big / cropRatio.small : 0][id]
         if (a > 0 && id !== 1 && cropPortrait)
             a = 1 / a
         cropper.setAspect(a)
+    }
+    // A ratio from the menu; it joins the buttons as the last one, the way round it was given.
+    property var cropRatio: null
+    readonly property string cropRatioLabel: !cropRatio ? "" : cropPortrait ? cropRatio.small + ":" + cropRatio.big
+                                                                            : cropRatio.big + ":" + cropRatio.small
+    function setCropRatio(w, h) {
+        cropRatio = { big: Math.max(w, h), small: Math.min(w, h) }
+        if (w !== h) cropPortrait = h > w
+        setCropAspect(6)
     }
     function swapCropOrientation() {
         cropPortrait = !cropPortrait
@@ -789,17 +800,40 @@ Window {
             cropper.setAspect(1 / cropper.aspect)
     }
     function applyCrop() {
-        const r = cropper.rect
         const W = viewer.fullW, H = viewer.fullH
-        let c = { x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) }
-        c.width = Math.min(c.width, W - c.x)
-        c.height = Math.min(c.height, H - c.y)
-        const whole = c.x <= 0 && c.y <= 0 && c.width >= W - 1 && c.height >= H - 1
-        // Nothing cut away: not a step worth undoing.
-        if (whole && viewer.edit.crop === null) { cancelCrop(); return }
+        const t = cropper.tilt
+        const c = t === 0 ? cropper.pixels : Object.assign({ want: cropper.wanted }, cropper.pixels)
+        const whole = t === 0 && c.x <= 0 && c.y <= 0 && c.width >= W - 1 && c.height >= H - 1
+        // Nothing changed: not a step worth undoing.
+        const old = viewer.edit.crop, oldTilt = viewer.edit.tilt || 0
+        if (t === oldTilt && (whole ? old === null : old !== null && old.x === c.x && old.y === c.y
+                                                     && old.width === c.width && old.height === c.height)) { cancelCrop(); return }
+        const marks = viewer.turnMarks(viewer.edit.marks, t - oldTilt)
         viewer.cropping = false
-        pushEdit(editWith({ crop: whole ? null : c }))
+        pushEdit(editWith({ tilt: t, crop: whole ? null : c, marks: marks }))
     }
+    function tiltTo(degrees) {
+        cropper.setTilt(degrees)
+        tiltHold.restart()
+    }
+    // Keeps the finer grid up for a moment after the wheel or a key.
+    Timer { id: tiltHold; interval: 900 }
+    // A side of the crop in pixels: Enter or leaving the field applies it.
+    component SizeField: TextField {
+        property real value: 0
+        signal entered(real v)
+        anchors.verticalCenter: parent ? parent.verticalCenter : undefined
+        width: 76
+        implicitHeight: 38
+        validator: IntValidator { bottom: 1; top: 999999 }
+        function show() { if (!focused) text = Math.round(value).toString() }
+        function take() { if (Number(text) >= 1 && Number(text) !== Math.round(value)) entered(Number(text)) }
+        Component.onCompleted: show()
+        onValueChanged: show()
+        onFocusedChanged: if (focused) selectAll(); else { if (win.cropping) take(); show() }
+        onAccepted: root.forceActiveFocus()
+    }
+    readonly property bool cropKeys: !comparing && !overlayOpen && cropping && !cropW.focused && !cropH.focused && !ratioMenu.open
     function cancelCrop() {
         viewer.cropping = false
         viewer.setMode("fit", true)
@@ -816,7 +850,7 @@ Window {
         const e = viewer.edit
         const c = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
         savingReplace = replace
-        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, c, e.adj || {}, e.marks || [], replace)
+        Editor.save(ImageList.currentPath, e.rot, e.fh, e.fv, e.tilt || 0, c, e.adj || {}, e.marks || [], replace)
     }
     property bool savingReplace: false
     Timer { id: replaceTimer; interval: 3500; onTriggered: win.confirmReplace = false }
@@ -1063,6 +1097,8 @@ Window {
             id: cropper
             anchors.fill: viewer
             view: viewer
+            tilting: tiltSlider.dragging || tiltHold.running
+            onTiltChanged: if (viewer.cropping) viewer.cropTilt = tilt
             visible: viewer.cropping
             opacity: viewer.cropping ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: Theme.medium } }
@@ -1632,8 +1668,16 @@ Window {
                     options: [{ id: 0, label: qsTr("Free") }, { id: 1, label: qsTr("Original") }, { id: 2, label: "1:1" },
                               { id: 3, label: win.cropPortrait ? "3:4" : "4:3" }, { id: 4, label: win.cropPortrait ? "2:3" : "3:2" },
                               { id: 5, label: win.cropPortrait ? "9:16" : "16:9" }]
+                             .concat(win.cropRatio ? [{ id: 6, label: win.cropRatioLabel }] : [])
                     value: win.cropAspectId
                     onPicked: (id) => win.setCropAspect(id)
+                }
+                IconButton {
+                    id: ratioButton
+                    anchors.verticalCenter: parent.verticalCenter
+                    icon: Icons.more
+                    tip: qsTr("More ratios")
+                    onClicked: { const p = mapToItem(root, width / 2, -14); ratioMenu.show(Qt.point(p.x, p.y)) }
                 }
                 IconButton {
                     anchors.verticalCenter: parent.verticalCenter
@@ -1647,6 +1691,49 @@ Window {
                 TextButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.check; text: qsTr("Apply"); onClicked: win.applyCrop() }
                 Item { width: 2; height: 1 }
             }
+        }
+
+        // Straightening and the exact size, above the crop controls
+        Pill {
+            id: cropBar
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: editBar.y - height - 10
+            opacity: win.cropping ? 1 : 0
+            visible: opacity > 0
+            spacing: 8
+            scale: Math.min(1, (parent.width - 24) / Math.max(1, width))
+            transformOrigin: Item.Bottom
+            Behavior on opacity { NumberAnimation { duration: Theme.medium } }
+            HoverHandler { id: cropBarHover }
+            Item { width: 4; height: 1 }
+            Icon { anchors.verticalCenter: parent.verticalCenter; path: Icons.straighten; size: 20; color: Theme.textDim }
+            Slider {
+                id: tiltSlider
+                anchors.verticalCenter: parent.verticalCenter
+                width: 300
+                from: -30; to: 30; stepSize: 0.1; wheelStep: 0.1
+                centered: true
+                resettable: true
+                value: cropper.tilt
+                valueText: cropper.tilt.toFixed(1) + "°"
+                onMoved: (v) => win.tiltTo(v)
+            }
+            Text {
+                anchors.verticalCenter: parent.verticalCenter
+                width: 44
+                horizontalAlignment: Text.AlignRight
+                text: cropper.tilt.toFixed(1) + "°"
+                color: cropper.tilt !== 0 ? Theme.text : Theme.textMuted
+                font.family: Theme.font
+                font.pixelSize: Theme.textBody
+            }
+            IconButton { anchors.verticalCenter: parent.verticalCenter; icon: Icons.reset; tip: qsTr("Straight again"); enabled: cropper.tilt !== 0; onClicked: win.tiltTo(0) }
+            Divider {}
+            SizeField { id: cropW; value: cropper.pixels.width; onEntered: (v) => cropper.setSize(v, cropper.aspect > 0 ? v / cropper.aspect : cropper.rect.height) }
+            Text { anchors.verticalCenter: parent.verticalCenter; text: "×"; color: Theme.textMuted; font.family: Theme.font; font.pixelSize: Theme.textBody }
+            SizeField { id: cropH; value: cropper.pixels.height; onEntered: (v) => cropper.setSize(cropper.aspect > 0 ? v * cropper.aspect : cropper.rect.width, v) }
+            Text { anchors.verticalCenter: parent.verticalCenter; text: "px"; color: Theme.textMuted; font.family: Theme.font; font.pixelSize: Theme.textBody }
+            Item { width: 6; height: 1 }
         }
 
         // ---- Filmstrip ----
@@ -1927,6 +2014,15 @@ Window {
             Timer { id: toastTimer; interval: 2600; onTriggered: toast.shown = false }
         }
 
+        RatioMenu {
+            id: ratioMenu
+            anchors.fill: parent
+            current: win.cropAspectId === 6 && win.cropRatio
+                     ? win.cropRatioLabel : ""
+            onPicked: (w, h) => win.setCropRatio(w, h)
+            onClosed: root.forceActiveFocus()
+        }
+
         MoreMenu {
             id: menu
             anchors.fill: parent
@@ -1989,12 +2085,12 @@ Window {
         onExportRequested: (o) => {
             const e = viewer.edit
             if (o.applyEdits) {
-                o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv
+                o.rotation = e.rot; o.flipH = e.fh; o.flipV = e.fv; o.tilt = e.tilt || 0
                 o.crop = e.crop ? Qt.rect(e.crop.x, e.crop.y, e.crop.width, e.crop.height) : Qt.rect(0, 0, 0, 0)
                 o.adjust = e.adj || {}
                 o.marks = e.marks || []
             } else {
-                o.rotation = 0; o.flipH = false; o.flipV = false; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []
+                o.rotation = 0; o.flipH = false; o.flipV = false; o.tilt = 0; o.crop = Qt.rect(0, 0, 0, 0); o.adjust = {}; o.marks = []
             }
             Editor.exportImage(o)
         }
@@ -2087,8 +2183,13 @@ Window {
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+S"; onActivated: win.save(false) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Ctrl+Shift+S"; onActivated: win.save(true) }
     Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.tools)); sequence: "Escape"; onActivated: win.escapeEdit() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.cropping)); sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
-    Shortcut { enabled: !win.comparing && (!win.overlayOpen && (win.cropping)); sequence: "Escape"; onActivated: win.cancelCrop() }
+    Shortcut { enabled: win.cropKeys; sequences: ["Return", "Enter"]; onActivated: win.applyCrop() }
+    Shortcut { enabled: win.cropKeys; sequence: "Escape"; onActivated: win.cancelCrop() }
+    Shortcut { enabled: win.cropKeys; sequence: "Left"; onActivated: win.tiltTo(cropper.tilt - 0.1) }
+    Shortcut { enabled: win.cropKeys; sequence: "Right"; onActivated: win.tiltTo(cropper.tilt + 0.1) }
+    Shortcut { enabled: win.cropKeys; sequence: "Shift+Left"; onActivated: win.tiltTo(cropper.tilt - 1) }
+    Shortcut { enabled: win.cropKeys; sequence: "Shift+Right"; onActivated: win.tiltTo(cropper.tilt + 1) }
+    Shortcut { enabled: ratioMenu.open && !ratioMenu.typing; sequence: "Escape"; onActivated: ratioMenu.close() }
     Shortcut { enabled: !win.overlayOpen; sequences: ["Ctrl+O"]; onActivated: dialog.open() }
     Shortcut { enabled: !win.exportOpen; sequence: "Ctrl+,"; onActivated: win.settingsOpen ? settingsPage.closeRequested() : win.openSettings() }
     Shortcut { enabled: win.exportOpen; sequence: "Escape"; onActivated: exportPage.closeRequested() }

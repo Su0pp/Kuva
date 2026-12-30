@@ -78,8 +78,11 @@
 - Kuva reads EXIF itself: JPEG, PNG, WebP, TIFF, TIFF-based RAW and HEIF/AVIF/JXL.
 
 **Editing**
-- Rotate, flip and crop (free or fixed ratios, with a thirds grid), with undo and redo.
-  Nothing touches the file until you save.
+- Rotate, flip and crop, with undo and redo. Nothing touches the file until you save.
+- Cropping is free, to a fixed ratio (common ones, your monitors', or your own) or to an exact
+  size in pixels, with a thirds grid.
+- Straighten in the crop view, up to 30° either way in steps of 0.1°. The crop stays clear of
+  the empty corners by itself, and markup turns with the picture.
 - Colour adjustments (A): exposure, brightness, contrast, highlights, shadows, saturation,
   warmth and sharpness, previewed live on the GPU as you drag. Auto picks a starting point,
   and adjustments can be copied from one image to another, or applied to many at once when
@@ -102,7 +105,8 @@
   GPS location, or remove everything. Current edits can be included.
 
 **Other actions**
-- Set as wallpaper (hyprpaper or swww, with a choice of monitor when you have several).
+- Set as wallpaper (hyprpaper or awww, formerly swww), with a choice of monitor when you have
+  several.
 - Copy the image or its path to the clipboard.
 - Colour picker (P): a magnifier shows the exact pixels, and a click copies the colour as
   HEX, RGB or HSL. The last eight are kept.
@@ -137,7 +141,7 @@ Optional:
   camera RAW decoding
 - **xdg-desktop-portal** and a backend with a file picker (such as Kansio,
   xdg-desktop-portal-gtk or -kde): for the system's file picker
-- **hyprpaper** or **swww**: for "Set as wallpaper"
+- **hyprpaper** or **awww** (formerly swww): for "Set as wallpaper"
 - **ffmpeg**: lets wallpaper colours work with video wallpapers
 - **tesseract** and its language data: for "Copy text" (found at run time, no rebuild
   needed)
@@ -245,6 +249,7 @@ While editing:
 | R / Shift+R (or ] / [) | Rotate right / left |
 | H / V | Flip horizontally / vertically |
 | C | Crop (Enter applies, Esc cancels) |
+| ← / → (+ Shift) | Straighten by 0.1° (1°), while cropping |
 | A | Colour adjustments |
 | Ctrl+Shift+C / Ctrl+Shift+V | Copy / paste the adjustments (in edit mode) |
 | M | Markup (Enter when done) |
@@ -289,6 +294,7 @@ When "Colours: Wallpaper" is selected, Kuva looks for the current wallpaper in t
    [NewShell](https://github.com/Su0pp/NewShell), with lines of `MONITOR|/path/to/image`
    (an empty monitor name means every monitor)
 3. `hyprctl hyprpaper listactive`
+4. `awww query` (or `swww query`)
 
 `$XDG_STATE_HOME` is `~/.local/state` unless set. If only a `shell-new` folder (NewShell's
 old name) exists there, that one is used.

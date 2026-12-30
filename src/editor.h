@@ -13,8 +13,8 @@
 // saving (over the original or as a copy), lossless JPEG rotation, and exporting.
 //
 // Edits are always: mirror the upright image in its own axes (flipH/flipV), turn it
-// `rotation` degrees clockwise (any multiple of 90), then crop (in the result's pixels;
-// empty for none). Blur and pixelate markup go on before the crop; colour adjustments
+// `rotation` degrees clockwise (any multiple of 90), straighten it (`tilt` degrees about the
+// middle, in a frame that keeps its size), then crop (in the result's pixels; empty for none). Blur and pixelate markup go on before the crop; colour adjustments
 // (adjust.h) and then the rest of the markup (markup.h) after it.
 //
 // Metadata: JPEG output keeps the source's EXIF (orientation reset, stale thumbnail
@@ -43,7 +43,7 @@ public:
     // Save the edits. A JPEG with only rotate/flip edits is saved losslessly: only its
     // orientation tag changes. Emits saved().
     Q_INVOKABLE void save(const QString &path, int rotation, bool flipH, bool flipV,
-                          const QRectF &crop, const QVariantMap &adjust, const QVariantList &marks,
+                          double tilt, const QRectF &crop, const QVariantMap &adjust, const QVariantList &marks,
                           bool replace);
 
     // Rotate/flip a JPEG in place without re-encoding. Emits rotated().
@@ -53,7 +53,7 @@ public:
     Q_INVOKABLE QVariantList exportFormats() const;
 
     // Export with options: path, target, format, longest (0 = original size), quality,
-    // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, crop (rect), adjust (map), marks (list).
+    // metadata ("keep", "nolocation", "none"), rotation, flipH, flipV, tilt, crop (rect), adjust (map), marks (list).
     // Emits exported().
     Q_INVOKABLE void exportImage(const QVariantMap &options);
 

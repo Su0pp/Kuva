@@ -69,6 +69,16 @@ void recordForShell(const QString &path, const QString &monitor)
     }
 }
 
+// awww, and swww as it was called before: the same program with the same options.
+QStringList awww()
+{
+    QStringList found;
+    for (const char *name : {"awww", "swww"})
+        if (!QStandardPaths::findExecutable(QLatin1String(name)).isEmpty())
+            found << QLatin1String(name);
+    return found;
+}
+
 } // namespace
 
 QStringList Actions::monitors() const
@@ -90,6 +100,18 @@ QStringList Actions::monitors() const
             names << s->name();
     }
     return names;
+}
+
+QVariantList Actions::monitorSizes() const
+{
+    QVariantList list;
+    for (const QScreen *s : QGuiApplication::screens()) {
+        const QSizeF size = QSizeF(s->size()) * s->devicePixelRatio();
+        list << QVariantMap{ { QStringLiteral("name"), s->name() },
+                             { QStringLiteral("width"), qRound(size.width()) },
+                             { QStringLiteral("height"), qRound(size.height()) } };
+    }
+    return list;
 }
 
 QString Actions::setWallpaper(const QString &path, const QString &monitor)
@@ -116,23 +138,27 @@ QString Actions::setWallpaper(const QString &path, const QString &monitor)
             recordForShell(abs, monitor);
             return {};
         }
-        // hyprpaper not running: try swww below before giving up.
-        if (QStandardPaths::findExecutable(QStringLiteral("swww")).isEmpty())
+        // hyprpaper not running: try awww below before giving up.
+        if (awww().isEmpty())
             return error;
     }
 
-    if (!QStandardPaths::findExecutable(QStringLiteral("swww")).isEmpty()) {
+    const QStringList tools = awww();
+    QString error;
+    for (const QString &tool : tools) {
         QStringList args{QStringLiteral("img"), abs, QStringLiteral("--transition-type"), QStringLiteral("grow")};
         if (!monitor.isEmpty())
             args << QStringLiteral("--outputs") << monitor;
         bool ok = false;
-        const QString out = run(QStringLiteral("swww"), args, &ok);
-        if (!ok)
-            return out.isEmpty() ? tr("swww failed.") : out;
-        recordForShell(abs, monitor);
-        return {};
+        const QString out = run(tool, args, &ok);
+        if (ok) {
+            recordForShell(abs, monitor);
+            return {};
+        }
+        if (error.isEmpty())
+            error = out.isEmpty() ? tr("%1 failed.").arg(tool) : out;
     }
-    return tr("No wallpaper tool found (hyprpaper or swww).");
+    return tools.isEmpty() ? tr("No wallpaper tool found (hyprpaper or awww).") : error;
 }
 
 bool Actions::copyImage(const QString &path) const

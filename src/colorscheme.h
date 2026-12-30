@@ -21,6 +21,7 @@
 //   1. $XDG_STATE_HOME/newshell/palette.json   {"source": "#rrggbb"}
 //   2. $XDG_STATE_HOME/newshell/wallpapers     lines "MONITOR|/path" ("" = every monitor)
 //   3. `hyprctl hyprpaper listactive`           lines "MONITOR = /path"
+//   4. `awww query` (or `swww query`)
 // (or the shell-new folder, its old name, while that is the only one; see shellstate.h).
 // The state folder is watched, so a new wallpaper re-themes the app straight away.
 // (Not called "Palette": that name clashes with Qt Quick's own type.)
@@ -65,6 +66,7 @@ signals:
 
 private:
     void findWallpaper();
+    void askWallpaper(int which);
     void useWallpaper(const QString &path);
     void sourceReady(const QString &path, const QColor &source, int generation);
     void setTarget(const QVariantMap &target, bool animate);

@@ -13,6 +13,7 @@
 #include <QJsonObject>
 #include <QPointer>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QThreadPool>
 
 #include <algorithm>
@@ -258,31 +259,46 @@ void ColorScheme::findWallpaper()
         if (!pick.isEmpty()) { useWallpaper(pick); return; }
     }
 
-    // Not set through NewShell: ask hyprpaper.
-    auto *p = new QProcess(this);
+    // Not set through NewShell: ask the wallpaper programs.
+    askWallpaper(0);
+}
+
+// hyprpaper, then awww (formerly swww); the first that names a picture wins.
+void ColorScheme::askWallpaper(int which)
+{
+    static const QList<QStringList> commands = {
+        { QStringLiteral("hyprctl"), QStringLiteral("hyprpaper"), QStringLiteral("listactive") },   // "DP-1 = /path"
+        { QStringLiteral("awww"), QStringLiteral("query") },    // ": DP-1: 2560x1440, scale: 1, currently displaying: image: /path"
+        { QStringLiteral("swww"), QStringLiteral("query") },
+    };
     const int gen = m_generation;
-    connect(p, &QProcess::finished, this, [this, p, gen]() {
+    if (which >= commands.size()) {
+        sourceReady(QString(), QColor(), gen);
+        return;
+    }
+    auto *p = new QProcess(this);
+    connect(p, &QProcess::finished, this, [this, p, gen, which]() {
         p->deleteLater();
         if (gen != m_generation) return;
+        static const QRegularExpression entry(QStringLiteral("(?:^|\\s)([^\\s:=]+)(?: = |: \\d+x\\d+.* image: )(/.*)$"));
         QString mine, first;
         for (const QString &line : QString::fromUtf8(p->readAllStandardOutput()).split(QLatin1Char('\n'))) {
-            const int eq = line.indexOf(QLatin1String(" = "));
-            if (eq < 0) continue;
-            const QString mon = line.left(eq).trimmed(), path = line.mid(eq + 3).trimmed();
-            if (!QFileInfo::exists(path)) continue;
+            const QRegularExpressionMatch m = entry.match(line);
+            const QString path = m.captured(2).trimmed();
+            if (!m.hasMatch() || !QFileInfo::exists(path)) continue;
             if (first.isEmpty()) first = path;
-            if (mon == m_screen) mine = path;
+            if (m.captured(1) == m_screen) mine = path;
         }
         const QString pick = mine.isEmpty() ? first : mine;
-        if (pick.isEmpty()) sourceReady(QString(), QColor(), gen);
+        if (pick.isEmpty()) askWallpaper(which + 1);
         else useWallpaper(pick);
     });
-    connect(p, &QProcess::errorOccurred, this, [this, p, gen](QProcess::ProcessError e) {
+    connect(p, &QProcess::errorOccurred, this, [this, p, gen, which](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart) return;
         p->deleteLater();
-        if (gen == m_generation) sourceReady(QString(), QColor(), gen);
+        if (gen == m_generation) askWallpaper(which + 1);
     });
-    p->start(QStringLiteral("hyprctl"), { QStringLiteral("hyprpaper"), QStringLiteral("listactive") });
+    p->start(commands.at(which).first(), commands.at(which).mid(1));
 }
 
 void ColorScheme::useWallpaper(const QString &path)

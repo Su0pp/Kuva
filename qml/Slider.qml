@@ -13,6 +13,8 @@ Item {
     property real stepSize: 1
     property real value: 0
     property bool centered: false
+    property real wheelStep: Math.max(stepSize, (to - from) / 100)
+    property bool resettable: false   // double-click goes back to 0
     property string valueText: Math.round(value).toString()
     signal moved(real value)
     signal released()
@@ -108,8 +110,9 @@ Item {
         onPressed: (m) => setFrom(m.x)
         onPositionChanged: (m) => { if (pressed) setFrom(m.x) }
         onReleased: root.released()
+        onDoubleClicked: if (root.resettable) root.moved(0)
         onWheel: (w) => {
-            const d = (w.angleDelta.y > 0 ? 1 : -1) * Math.max(root.stepSize, (root.to - root.from) / 100)
+            const d = (w.angleDelta.y > 0 ? 1 : -1) * root.wheelStep
             root.moved(Math.max(root.from, Math.min(root.to, root.value + d)))
         }
     }

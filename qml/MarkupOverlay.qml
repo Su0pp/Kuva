@@ -23,7 +23,7 @@ Item {
     signal changed(var marks, bool begin)
     signal toolRequested(string tool)
 
-    readonly property var marks: view.edit.marks || []
+    readonly property var marks: view.shownMarks || []
     readonly property bool hasAnnotations: marks.some(m => !isRedaction(m))
     readonly property bool typing: editor.visible
     function isRedaction(m) { return m.type === "blur" || m.type === "pixelate" }

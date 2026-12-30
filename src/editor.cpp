@@ -96,10 +96,31 @@ QByteArray withSegments(const QByteArray &encoded, const QByteArray &segments)
     return QByteArray("\xFF\xD8", 2) + segments + encoded.mid(rest);
 }
 
-QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF &crop,
+// The picture turned a little about its middle, in a frame of the same size. The corners
+// left empty are always cropped away.
+QImage tilted(const QImage &img, double degrees)
+{
+    const bool deep = img.depth() > 32;
+    const bool alpha = img.hasAlphaChannel();
+    const QImage::Format format = deep ? (alpha ? QImage::Format_RGBA64_Premultiplied : QImage::Format_RGBX64)
+                                       : (alpha ? QImage::Format_ARGB32_Premultiplied : QImage::Format_RGB32);
+    const QImage src = img.convertToFormat(format);
+    QImage out(img.size(), format);
+    out.setColorSpace(img.colorSpace());
+    out.fill(alpha ? Qt::transparent : Qt::black);
+    QPainter p(&out);
+    p.setRenderHint(QPainter::SmoothPixmapTransform);
+    p.translate(img.width() / 2.0, img.height() / 2.0);
+    p.rotate(degrees);
+    p.translate(-img.width() / 2.0, -img.height() / 2.0);
+    p.drawImage(0, 0, src);
+    return out;
+}
+
+QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, double tilt, const QRectF &crop,
                   const QVariantList &marks, QString *error)
 {
-    // Same order as the viewer: mirror in the image's own axes, then rotate, then crop.
+    // Same order as the viewer: mirror in the image's own axes, rotate, straighten, crop.
     if (flipH || flipV) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
         // mirrored() is deprecated from Qt 6.9 on.
@@ -114,6 +135,8 @@ QImage applyEdits(QImage img, int rotation, bool flipH, bool flipV, const QRectF
     const int rot = ((rotation % 360) + 360) % 360;
     if (rot)
         img = img.transformed(QTransform().rotate(rot));
+    if (tilt != 0)
+        img = tilted(img, tilt);
     Markup::redact(img, marks);
     if (!crop.isEmpty()) {
         const QRect r = crop.toAlignedRect().intersected(img.rect());
@@ -196,6 +219,7 @@ struct Editor::Job
     QString path, target;
     int rotation = 0;
     bool flipH = false, flipV = false;
+    double tilt = 0;
     QRectF crop;
     Adjustments adjust;
     QVariantList marks;
@@ -207,7 +231,7 @@ struct Editor::Job
     bool lossless = false;  // only change the JPEG orientation tag
 };
 
-void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, const QRectF &crop,
+void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, double tilt, const QRectF &crop,
                   const QVariantMap &adjust, const QVariantList &marks, bool replace)
 {
     Job job;
@@ -215,12 +239,13 @@ void Editor::save(const QString &path, int rotation, bool flipH, bool flipV, con
     job.rotation = rotation;
     job.flipH = flipH;
     job.flipV = flipV;
+    job.tilt = tilt;
     job.crop = crop;
     job.adjust = Adjustments::fromMap(adjust);
     job.marks = marks;
     job.replace = replace;
     job.quality = m_quality;
-    job.lossless = crop.isEmpty() && job.adjust.isIdentity() && marks.isEmpty() && isLosslessJpeg(path);
+    job.lossless = tilt == 0 && crop.isEmpty() && job.adjust.isIdentity() && marks.isEmpty() && isLosslessJpeg(path);
     job.target = replace ? path : (job.lossless ? uniqueCopyPath(path, QFileInfo(path).suffix()) : copyPath(path));
     start(job, 0);
 }
@@ -249,6 +274,7 @@ Editor::Job Editor::exportJob(const QVariantMap &o)
     job.rotation = o.value(QStringLiteral("rotation")).toInt();
     job.flipH = o.value(QStringLiteral("flipH")).toBool();
     job.flipV = o.value(QStringLiteral("flipV")).toBool();
+    job.tilt = o.value(QStringLiteral("tilt")).toDouble();
     job.crop = o.value(QStringLiteral("crop")).toRectF();
     job.adjust = Adjustments::fromMap(o.value(QStringLiteral("adjust")).toMap());
     job.marks = o.value(QStringLiteral("marks")).toList();
@@ -304,7 +330,7 @@ bool Editor::process(const Job &job, QString *error)
         QImage img = reader.read();
         if (img.isNull()) { *error = reader.errorString(); return false; }
         const int longest = std::max(img.width(), img.height());
-        img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.crop, job.marks, error);
+        img = applyEdits(img, job.rotation, job.flipH, job.flipV, job.tilt, job.crop, job.marks, error);
         if (img.isNull()) return false;
         img = applyAdjustments(img, job.adjust, longest);
         Markup::annotate(img, job.marks, job.crop.isEmpty() ? QPointF() : QPointF(job.crop.toAlignedRect().topLeft()));
