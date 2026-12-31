@@ -82,3 +82,35 @@ jobs:
           timeout 60 ./build/kuva docs/screenshots/grid.png 2>&1 | tee start.log
           test -s window.png
           ! grep -E "TypeError|ReferenceError|SyntaxError|is not a type|Unable to assign" start.log
+
+  nix:
+    name: Nix (package.nix)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install Nix
+        uses: cachix/install-nix-action@v31
+      # actions/checkout can't fetch from SHA-256 repositories (this one is), so check out
+      # with plain git, which handles both hash formats.
+      - name: Check out
+        shell: bash
+        run: |
+          git config --global --add safe.directory "$PWD"
+          git clone --quiet --no-checkout --filter=blob:none "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" .
+          git cat-file -e "$GITHUB_SHA^{commit}" 2>/dev/null || git fetch --quiet origin "$GITHUB_REF"
+          git checkout --quiet --detach "$GITHUB_SHA"
+          git log --oneline -1
+      # path: because Nix can't read SHA-256 repositories either.
+      - name: Build
+        run: nix build path:. --print-build-logs
+      - name: Check the optional parts
+        run: |
+          ./result/bin/kuva --version
+          # Finds ONNX Runtime
+          QT_QPA_PLATFORM=offscreen ./result/bin/kuva --cut-out check < /dev/null
+          grep -q tesseract result/bin/kuva
+      - name: Start it
+        run: |
+          export QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software KUVA_SNAPSHOT="$PWD/window.png"
+          timeout 60 ./result/bin/kuva docs/screenshots/grid.png 2>&1 | tee start.log
+          test -s window.png
+          ! grep -E "TypeError|ReferenceError|SyntaxError|is not a type|Unable to assign" start.log

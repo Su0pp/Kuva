@@ -177,7 +177,15 @@ sudo apt install qt6-base-dev qt6-declarative-dev qt6-shadertools-dev qml6-modul
 sudo apt install tesseract-ocr   # optional: Copy text (add e.g. tesseract-ocr-fin)
 ```
 
-Other distributions need the equivalent Qt 6 packages.
+### NixOS / Nix
+
+Nix builds Kuva together with everything it needs, including the optional parts, so skip the
+steps below and see [Install on NixOS](#install-on-nixos). To work on the code, `nix-shell`
+opens a shell with all dependencies, where the commands below work as they are.
+
+### Other distributions
+
+The equivalent Qt 6 packages are needed.
 
 ### Compile and run
 
@@ -198,6 +206,56 @@ sudo cmake --install build
 This installs the `kuva` binary, `kuva.desktop` (so Kuva appears in your launcher and in
 "Open with" menus) and the app icon. To install elsewhere, configure with
 `-DCMAKE_INSTALL_PREFIX=/usr` or another prefix.
+
+### Install on NixOS
+
+To try Kuva without installing it:
+
+```sh
+nix run https://github.com/Su0pp/Kuva/archive/refs/heads/main.tar.gz -- ~/Pictures/photo.jpg
+```
+
+To install it from a flake-based configuration, add the input:
+
+```nix
+inputs.kuva = {
+  url = "https://github.com/Su0pp/Kuva/archive/refs/heads/main.tar.gz";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+and the package, in a module that gets `inputs` (through `specialArgs`):
+
+```nix
+environment.systemPackages = [
+  inputs.kuva.packages.${pkgs.stdenv.hostPlatform.system}.default
+];
+```
+
+`nix flake update kuva` brings in a newer version. Without flakes:
+
+```nix
+environment.systemPackages = [
+  (pkgs.callPackage "${fetchTarball "https://github.com/Su0pp/Kuva/archive/refs/heads/main.tar.gz"}/package.nix" { })
+];
+```
+
+"Copy text" reads English unless you add languages:
+
+```nix
+(inputs.kuva.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+  ocrLanguages = [ "eng" "fin" ];
+})
+```
+
+In a clone, `nix-build` puts the program in `result/bin/kuva`.
+
+> [!NOTE]
+> This repository uses SHA-256 git, which Nix can't read yet. `github:Su0pp/Kuva`, `git+https:`
+> and a plain `nix build` in a clone therefore fail. Use the archive link above, and
+> `nix build path:.` or `nix-build` in a clone.
+
+### After installing
 
 To make Kuva the default image viewer:
 
@@ -357,6 +415,8 @@ shaders/
 data/
   kuva.svg          app icon
 docs/screenshots/   pictures for this README
+package.nix         the Nix package, used by default.nix (nix-build) and flake.nix
+shell.nix           development shell for Nix
 ```
 
 For testing, `KUVA_SNAPSHOT=/tmp/shot.png ./build/kuva image.jpg` saves a screenshot of the
