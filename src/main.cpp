@@ -20,6 +20,35 @@
 #include "curves.h"
 #include "cutouttool.h"
 
+// The name, the version and the command line, for the app and for --version and --help.
+static QStringList readArguments(QCoreApplication &app)
+{
+    app.setApplicationName(QStringLiteral("kuva"));
+    app.setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
+
+    QCommandLineParser cli;
+    cli.setApplicationDescription(QStringLiteral("An image viewer"));
+    cli.addHelpOption();
+    cli.addVersionOption();
+    cli.addPositionalArgument(QStringLiteral("file"), QStringLiteral("An image, or a folder of images."), QStringLiteral("[file]"));
+    cli.process(app); // prints and quits for --version and --help
+    return cli.positionalArguments();
+}
+
+// --version and --help only print something, so they should work without a screen too
+// (over SSH, in a build). QGuiApplication aborts there.
+static bool onlyPrints(int argc, char **argv)
+{
+    for (int i = 1; i < argc; ++i) {
+        const QByteArrayView a(argv[i]);
+        if (a == "--")
+            return false;
+        if (a == "--version" || a == "-v" || a == "--help" || a == "-h" || a == "--help-all")
+            return true;
+    }
+    return false;
+}
+
 int main(int argc, char *argv[])
 {
 #ifdef __GLIBC__
@@ -33,20 +62,18 @@ int main(int argc, char *argv[])
     if (CutoutTool::run(argc, argv, &code))
         return code;
 
+    if (onlyPrints(argc, argv)) {
+        QCoreApplication app(argc, argv);
+        readArguments(app);
+        return 0;
+    }
+
     QGuiApplication app(argc, argv);
-    app.setApplicationName(QStringLiteral("kuva"));
+    const QStringList args = readArguments(app);
     app.setApplicationDisplayName(QStringLiteral("Kuva"));
     app.setDesktopFileName(QStringLiteral("kuva"));
     // Wayland docks take the icon from kuva.desktop; this covers X11 and window switchers.
     app.setWindowIcon(QIcon(QStringLiteral(":/Kuva/kuva.svg")));
-    app.setApplicationVersion(QStringLiteral(PROJECT_VERSION_STRING));
-
-    QCommandLineParser cli;
-    cli.setApplicationDescription(QStringLiteral("An image viewer"));
-    cli.addHelpOption();
-    cli.addVersionOption();
-    cli.addPositionalArgument(QStringLiteral("file"), QStringLiteral("An image, or a folder of images."), QStringLiteral("[file]"));
-    cli.process(app);
 
     // Qt refuses images over 256 MB decoded by default; big panoramas need more.
     QImageReader::setAllocationLimit(2048);
@@ -62,7 +89,6 @@ int main(int argc, char *argv[])
     engine.addImportPath(QStringLiteral("qrc:/"));
     engine.load(QUrl(QStringLiteral("qrc:/Kuva/Main.qml")));
 
-    const QStringList args = cli.positionalArguments();
     if (!args.isEmpty()) {
         const int typeId = qmlTypeId("Kuva", 1, 0, "ImageList");
         auto *list = engine.singletonInstance<ImageList *>(typeId);
